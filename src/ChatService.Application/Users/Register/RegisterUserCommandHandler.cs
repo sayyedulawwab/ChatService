@@ -1,47 +1,52 @@
-﻿using ChatService.Application.Abstractions.Auth;
-using ChatService.Application.Abstractions.Clock;
+using ChatService.Application.Abstractions.Auth;
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
+using ChatService.Application.Exceptions;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Users.Register;
-internal sealed class RegisterUserCommandHandler : ICommandHandler<RegisterUserCommand, long>
+
+internal sealed class RegisterUserCommandHandler(
+    IAuthService authService,
+    IApplicationDbContext dbContext,
+    TimeProvider timeProvider)
+    : ICommandHandler<RegisterUserCommand, Guid>
 {
-    private readonly IPasswordHasher _passwordHasher;
-    private readonly IUserRepository _userRepository;
-    private readonly IUnitOfWork _unitOfWork;
-    private readonly IDateTimeProvider _dateTimeProvider;
-
-
-    public RegisterUserCommandHandler(IPasswordHasher passwordHasher, IUserRepository userRepository, IUnitOfWork unitOfWork, IDateTimeProvider dateTimeProvider)
+    public async Task<Result<Guid>> HandleAsync(RegisterUserCommand request, CancellationToken cancellationToken)
     {
-        _passwordHasher = passwordHasher;
-        _userRepository = userRepository;
-        _unitOfWork = unitOfWork;
-        _dateTimeProvider = dateTimeProvider;
-    }
-    public async Task<Result<long>> Handle(RegisterUserCommand request, CancellationToken cancellationToken)
-    {
-        var existingUserByEmail = await _userRepository.GetByEmail(request.email);
+        Result<UserName> name = UserName.Create(request.Name);
+        Result<Email> email = Email.Create(request.Email);
 
-        if (existingUserByEmail is not null)
+        if (name.IsFailure || email.IsFailure)
         {
-            return Result.Failure<long>(UserErrors.AlreadyExists);
+            return Result.Failure<Guid>(ValidationError.Collect(name, email));
         }
 
-        var passwordSalt = _passwordHasher.GenerateSalt();
-        var hashedPassword = _passwordHasher.Hash(request.password, passwordSalt);
+        bool emailExists = await dbContext.Users.AnyAsync(user => user.Email == email.Value, cancellationToken);
 
-        var user = User.Create(
-            request.name,
-            request.email,
-            hashedPassword,
-            _dateTimeProvider.UtcNow);
+        if (emailExists)
+        {
+            return Result.Failure<Guid>(UserErrors.AlreadyExists);
+        }
 
-        _userRepository.Add(user);
+        string hashedPassword = authService.HashPassword(request.Password);
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        var user = User.Create(name.Value, email.Value, hashedPassword, timeProvider.GetUtcNow().UtcDateTime);
 
-        return user.Id;
+        dbContext.Users.Add(user);
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (UniqueConstraintException)
+        {
+            // Another request registered the same email after the check above.
+            return Result.Failure<Guid>(UserErrors.AlreadyExists);
+        }
+
+        return user.Id.Value;
     }
 }

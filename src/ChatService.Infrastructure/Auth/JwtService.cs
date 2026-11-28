@@ -1,48 +1,58 @@
-﻿using ChatService.Application.Abstractions.Auth;
+﻿using System.Buffers.Text;
+using System.Globalization;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using ChatService.Application.Abstractions.Auth;
 using ChatService.Domain.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
-using System.Globalization;
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
-using System.Text;
 
 namespace ChatService.Infrastructure.Auth;
-internal sealed class JwtService : IJwtService
+
+internal sealed class JwtService(IOptions<JwtOptions> jwtOptions, TimeProvider timeProvider) : IJwtService
 {
-    private readonly JwtOptions _jwtOptions;
-    public JwtService(IOptions<JwtOptions> jwtOptions)
+    private const int RefreshTokenBytes = 32;
+
+    private readonly JsonWebTokenHandler _tokenHandler = new();
+
+    public TimeSpan RefreshTokenLifetime => TimeSpan.FromDays(jwtOptions.Value.RefreshTokenLifetimeDays);
+
+    public string GenerateRefreshToken()
     {
-
-        _jwtOptions = jwtOptions.Value;
-
-    }
-    public Result<string> GetAccessToken(string name, string email, long userId)
-    {
-
-        var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtOptions.SecretKey));
-
-        var signingCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256);
-
-        var claims = new[] {
-                new Claim(ClaimTypes.Name, name),
-                new Claim(ClaimTypes.Email, email),
-                new Claim(ClaimTypes.NameIdentifier, userId.ToString(CultureInfo.InvariantCulture))
-            };
-
-        var jwt = new JwtSecurityToken(
-                    _jwtOptions.Issuer,
-                    _jwtOptions.Audience,
-                    claims,
-                    null,
-                    DateTime.UtcNow.AddHours(1),
-                    signingCredentials);
-
-        var token = new JwtSecurityTokenHandler().WriteToken(jwt);
-
-
-        return Result.Success(token);
-
+        return Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(RefreshTokenBytes));
     }
 
+    public string HashRefreshToken(string refreshToken)
+    {
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken)));
+    }
+
+    public Result<string> GetAccessToken(Guid userId, string email, string name)
+    {
+        var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtOptions.Value.SecretKey));
+
+        List<Claim> claims =
+        [
+            new Claim(ClaimTypes.NameIdentifier, userId.ToString("D", CultureInfo.InvariantCulture)),
+            new Claim(ClaimTypes.Email, email),
+            new Claim(ClaimTypes.Name, name)
+        ];
+
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
+
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = jwtOptions.Value.Issuer,
+            Audience = jwtOptions.Value.Audience,
+            Subject = new ClaimsIdentity(claims),
+            IssuedAt = now,
+            NotBefore = now,
+            Expires = now.AddMinutes(jwtOptions.Value.AccessTokenLifetimeMinutes),
+            SigningCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256)
+        };
+
+        return Result.Success(_tokenHandler.CreateToken(descriptor));
+    }
 }

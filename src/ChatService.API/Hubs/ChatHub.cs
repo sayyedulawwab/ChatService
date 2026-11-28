@@ -1,4 +1,5 @@
-﻿using System.Security.Claims;
+﻿using System.Globalization;
+using System.Security.Claims;
 using ChatService.API.Extensions;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Application.Conversations;
@@ -17,32 +18,24 @@ namespace ChatService.API.Hubs;
 /// <c>access_token</c> query parameter), and the caller's identity always comes from the token.
 /// </summary>
 [Authorize]
-public sealed class ChatHub : Hub<IChatClient>
+public sealed class ChatHub(PresenceTracker presence, IServiceProvider services) : Hub<IChatClient>
 {
-    private readonly PresenceTracker _presence;
-    private readonly IServiceProvider _services;
+    private Guid UserId => Context.User!.GetUserId();
 
-    public ChatHub(PresenceTracker presence, IServiceProvider services)
-    {
-        _presence = presence;
-        _services = services;
-    }
-
-    private long UserId => Context.User!.GetUserId();
-
-    private string Username => Context.User!.FindFirstValue(ClaimTypes.Name) ?? $"User {UserId}";
+    private string Username => Context.User!.FindFirstValue(ClaimTypes.Name) ?? "Someone";
 
     public override async Task OnConnectedAsync()
     {
-        var userId = UserId;
+        Guid userId = UserId;
 
         // Track the connection before loading rooms: a REST join landing in between then reaches
         // this connection through the tracker, and adding it to a group twice is harmless.
-        var cameOnline = _presence.Connected(userId, Context.ConnectionId);
+        bool cameOnline = presence.Connected(userId, Context.ConnectionId);
 
         // Receive events for every room the user belongs to, not only the open one (unread badges).
-        var roomIds = await Handle<GetMemberRoomIdsQuery, List<long>>(new GetMemberRoomIdsQuery(userId));
-        foreach (var roomId in roomIds)
+        IReadOnlyList<Guid> roomIds = await QueryAsync<GetMemberRoomIdsQuery, IReadOnlyList<Guid>>(new GetMemberRoomIdsQuery(userId));
+
+        foreach (Guid roomId in roomIds)
         {
             await Groups.AddToGroupAsync(Context.ConnectionId, RoomGroups.For(roomId));
         }
@@ -57,9 +50,9 @@ public sealed class ChatHub : Hub<IChatClient>
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        var userId = UserId;
+        Guid userId = UserId;
 
-        if (_presence.Disconnected(userId, Context.ConnectionId))
+        if (presence.Disconnected(userId, Context.ConnectionId))
         {
             await Clients.All.UserOffline(userId);
         }
@@ -67,22 +60,22 @@ public sealed class ChatHub : Hub<IChatClient>
         await base.OnDisconnectedAsync(exception);
     }
 
-    public IReadOnlyList<long> GetOnlineUsers() => _presence.OnlineUsers();
+    public IReadOnlyList<Guid> GetOnlineUsers() => presence.OnlineUsers();
 
-    public async Task SubscribeToRoom(long roomId)
+    public async Task SubscribeToRoom(Guid roomId)
     {
-        await Handle<CheckMembershipQuery, bool>(new CheckMembershipQuery(roomId, UserId));
+        await QueryAsync<CheckMembershipQuery, bool>(new CheckMembershipQuery(roomId, UserId));
         await Groups.AddToGroupAsync(Context.ConnectionId, RoomGroups.For(roomId));
     }
 
-    public async Task UnsubscribeFromRoom(long roomId)
+    public async Task UnsubscribeFromRoom(Guid roomId)
     {
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, RoomGroups.For(roomId));
     }
 
-    public async Task<MessageResponse> SendRoomMessage(long roomId, string content)
+    public async Task<MessageResponse> SendRoomMessage(Guid roomId, string content)
     {
-        var message = await HandleCommand<SendRoomMessageCommand, MessageResponse>(
+        MessageResponse message = await CommandAsync<SendRoomMessageCommand, MessageResponse>(
             new SendRoomMessageCommand(roomId, UserId, content ?? string.Empty));
 
         await Clients.Group(RoomGroups.For(roomId)).ReceiveMessage(message);
@@ -90,53 +83,54 @@ public sealed class ChatHub : Hub<IChatClient>
         return message;
     }
 
-    public async Task<MessageResponse> SendDirectMessage(long recipientId, string content)
+    public async Task<MessageResponse> SendDirectMessage(Guid recipientId, string content)
     {
-        var senderId = UserId;
+        Guid senderId = UserId;
 
-        var message = await HandleCommand<SendDirectMessageCommand, MessageResponse>(
+        MessageResponse message = await CommandAsync<SendDirectMessageCommand, MessageResponse>(
             new SendDirectMessageCommand(senderId, recipientId, content ?? string.Empty));
 
         // Both users, all their connections: the sender's other tabs see the message too.
-        await Clients.Users(
-                senderId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            .ReceiveDirectMessage(message, recipientId);
+        await Clients.Users(ToUserKey(senderId), ToUserKey(recipientId)).ReceiveDirectMessage(message, recipientId);
 
         return message;
     }
 
-    public async Task Typing(long roomId)
+    public async Task Typing(Guid roomId)
     {
-        var userId = UserId;
+        Guid userId = UserId;
 
-        await Handle<CheckMembershipQuery, bool>(new CheckMembershipQuery(roomId, userId));
+        await QueryAsync<CheckMembershipQuery, bool>(new CheckMembershipQuery(roomId, userId));
         await Clients.OthersInGroup(RoomGroups.For(roomId)).UserTyping(roomId, userId, Username);
     }
 
-    public async Task TypingDirect(long recipientId)
+    public async Task TypingDirect(Guid recipientId)
     {
         if (recipientId == UserId)
         {
             return;
         }
 
-        await Clients.User(recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            .UserTypingDirect(UserId, Username);
+        await Clients.User(ToUserKey(recipientId)).UserTypingDirect(UserId, Username);
     }
 
-    private async Task<TResponse> Handle<TQuery, TResponse>(TQuery query)
+    // SignalR's default user id is the NameIdentifier claim, as text.
+    private static string ToUserKey(Guid userId) => userId.ToString("D", CultureInfo.InvariantCulture);
+
+    private async Task<TResponse> QueryAsync<TQuery, TResponse>(TQuery query)
         where TQuery : IQuery<TResponse>
     {
-        var handler = _services.GetRequiredService<IQueryHandler<TQuery, TResponse>>();
-        return Unwrap(await handler.Handle(query, Context.ConnectionAborted));
+        IQueryHandler<TQuery, TResponse> handler = services.GetRequiredService<IQueryHandler<TQuery, TResponse>>();
+
+        return Unwrap(await handler.HandleAsync(query, Context.ConnectionAborted));
     }
 
-    private async Task<TResponse> HandleCommand<TCommand, TResponse>(TCommand command)
+    private async Task<TResponse> CommandAsync<TCommand, TResponse>(TCommand command)
         where TCommand : ICommand<TResponse>
     {
-        var handler = _services.GetRequiredService<ICommandHandler<TCommand, TResponse>>();
-        return Unwrap(await handler.Handle(command, Context.ConnectionAborted));
+        ICommandHandler<TCommand, TResponse> handler = services.GetRequiredService<ICommandHandler<TCommand, TResponse>>();
+
+        return Unwrap(await handler.HandleAsync(command, Context.ConnectionAborted));
     }
 
     // A HubException's message reaches the client (other exceptions are hidden), so the

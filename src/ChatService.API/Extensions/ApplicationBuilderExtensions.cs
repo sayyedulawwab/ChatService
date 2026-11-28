@@ -1,16 +1,14 @@
-﻿using ChatService.Infrastructure.Data;
-using Microsoft.EntityFrameworkCore;
-
-namespace ChatService.API.Extensions;
+﻿namespace ChatService.API.Extensions;
 
 public static class ApplicationBuilderExtensions
 {
-    public static void ApplyMigrations(this IApplicationBuilder app)
+    public static IApplicationBuilder UseSwaggerWithUi(this WebApplication app)
     {
-        using var scope = app.ApplicationServices.CreateScope();
+        app.MapOpenApi();
 
-        using var dbContext = scope.ServiceProvider.GetRequiredService<EfDbContext>();
+        // The document comes from Microsoft.AspNetCore.OpenApi; Swagger UI only renders it.
+        app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Chat API V1"));
 
-        dbContext.Database.Migrate();
+        return app;
     }
 }

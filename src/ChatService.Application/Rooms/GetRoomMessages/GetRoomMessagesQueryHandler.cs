@@ -1,46 +1,36 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Application.Conversations;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Conversations;
 using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms.GetRoomMessages;
 
-internal sealed class GetRoomMessagesQueryHandler : IQueryHandler<GetRoomMessagesQuery, MessagePageResponse>
+internal sealed class GetRoomMessagesQueryHandler(
+    IApplicationDbContext dbContext,
+    IConversationRepository conversationRepository,
+    IMessageRepository messageRepository)
+    : IQueryHandler<GetRoomMessagesQuery, MessagePageResponse>
 {
-    private readonly IRoomRepository _roomRepository;
-    private readonly IConversationRepository _conversationRepository;
-    private readonly IMessageRepository _messageRepository;
-
-    public GetRoomMessagesQueryHandler(
-        IRoomRepository roomRepository,
-        IConversationRepository conversationRepository,
-        IMessageRepository messageRepository)
+    public async Task<Result<MessagePageResponse>> HandleAsync(GetRoomMessagesQuery request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-        _conversationRepository = conversationRepository;
-        _messageRepository = messageRepository;
-    }
+        Result membership = await RoomAccess.CheckMemberAsync(dbContext, new RoomId(request.RoomId), new UserId(request.UserId), cancellationToken);
 
-    public async Task<Result<MessagePageResponse>> Handle(GetRoomMessagesQuery request, CancellationToken cancellationToken)
-    {
-        if (await _roomRepository.GetById(request.roomId) is null)
+        if (membership.IsFailure)
         {
-            return Result.Failure<MessagePageResponse>(RoomErrors.NotFound);
+            return Result.Failure<MessagePageResponse>(membership.Error);
         }
 
-        if (!await _roomRepository.IsMember(request.roomId, request.userId))
-        {
-            return Result.Failure<MessagePageResponse>(RoomErrors.NotMember);
-        }
-
-        var conversation = await _conversationRepository.GetByRoomId(request.roomId);
+        Conversation? conversation = await conversationRepository.GetByRoomIdAsync(new RoomId(request.RoomId), cancellationToken);
 
         if (conversation is null)
         {
             return MessagePageResponse.Empty;
         }
 
-        return await MessagePaging.LoadPage(_messageRepository, conversation, request.page, request.pageSize);
+        return await MessagePaging.LoadPageAsync(messageRepository, conversation, request.Page, request.PageSize, cancellationToken);
     }
 }

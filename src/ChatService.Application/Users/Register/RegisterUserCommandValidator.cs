@@ -1,24 +1,24 @@
+using System.Text;
+using ChatService.Application.Abstractions.Auth;
+using ChatService.Domain.Users;
 using FluentValidation;
 
 namespace ChatService.Application.Users.Register;
 
-internal sealed class RegisterUserCommandValidator : AbstractValidator<RegisterUserCommand>
+public class RegisterUserCommandValidator : AbstractValidator<RegisterUserCommand>
 {
+    public const int MinPasswordLength = 8;
+
     public RegisterUserCommandValidator()
     {
-        RuleFor(command => command.name)
-            .Must(name => !string.IsNullOrWhiteSpace(name) && name.Trim().Length >= 2)
-            .WithMessage("Name must be at least 2 characters.")
-            .MaximumLength(50);
-
-        RuleFor(command => command.email)
+        RuleFor(c => c.Name)
+            .Must(name => name?.Trim().Length is >= UserName.MinLength and <= UserName.MaxLength)
+            .WithMessage($"'Name' must be between {UserName.MinLength} and {UserName.MaxLength} characters.");
+        RuleFor(c => c.Email).NotEmpty().EmailAddress().MaximumLength(Email.MaxLength);
+        RuleFor(c => c.Password)
             .NotEmpty()
-            .EmailAddress()
-            .MaximumLength(200);
-
-        RuleFor(command => command.password)
-            .NotEmpty()
-            .MinimumLength(6)
-            .MaximumLength(100);
+            .MinimumLength(MinPasswordLength)
+            .Must(password => password is null || Encoding.UTF8.GetByteCount(password) <= IAuthService.MaxPasswordBytes)
+            .WithMessage($"'Password' must be at most {IAuthService.MaxPasswordBytes} bytes in UTF-8.");
     }
 }

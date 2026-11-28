@@ -1,33 +1,24 @@
-using ChatService.Application.Abstractions.Clock;
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
 using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms.JoinRoomByInvite;
 
-internal sealed class JoinRoomByInviteCommandHandler : ICommandHandler<JoinRoomByInviteCommand, JoinRoomResponse>
+internal sealed class JoinRoomByInviteCommandHandler(
+    IApplicationDbContext dbContext,
+    TimeProvider timeProvider)
+    : ICommandHandler<JoinRoomByInviteCommand, JoinRoomResponse>
 {
-    private readonly IRoomRepository _roomRepository;
-    private readonly IUserRepository _userRepository;
-    private readonly IUnitOfWork _unitOfWork;
-    private readonly IDateTimeProvider _dateTimeProvider;
-
-    public JoinRoomByInviteCommandHandler(
-        IRoomRepository roomRepository,
-        IUserRepository userRepository,
-        IUnitOfWork unitOfWork,
-        IDateTimeProvider dateTimeProvider)
+    public async Task<Result<JoinRoomResponse>> HandleAsync(JoinRoomByInviteCommand request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-        _userRepository = userRepository;
-        _unitOfWork = unitOfWork;
-        _dateTimeProvider = dateTimeProvider;
-    }
+        var userId = new UserId(request.UserId);
 
-    public async Task<Result<JoinRoomResponse>> Handle(JoinRoomByInviteCommand request, CancellationToken cancellationToken)
-    {
-        var room = await _roomRepository.GetByInviteCodeWithMembers(request.inviteCode);
+        Room? room = await dbContext.Rooms
+            .Include(room => room.Members)
+            .FirstOrDefaultAsync(room => room.InviteCode == request.InviteCode, cancellationToken);
 
         if (room is null)
         {
@@ -35,18 +26,18 @@ internal sealed class JoinRoomByInviteCommandHandler : ICommandHandler<JoinRoomB
         }
 
         // Opening an invite link twice is not an error.
-        if (room.IsMember(request.userId))
+        if (room.IsMember(userId))
         {
-            return new JoinRoomResponse { Room = room.ToSummary(request.userId), NewMember = null };
+            return new JoinRoomResponse { Room = RoomResponses.Summary(room, userId), NewMember = null };
         }
 
         // The invite code stands in for the password, so a private room needs no password here.
-        var joined = await RoomJoining.AddMember(room, request.userId, _userRepository, _unitOfWork, _dateTimeProvider, cancellationToken);
+        Result<JoinRoomResponse> joined = await RoomJoining.AddMemberAsync(dbContext, room, userId, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
 
-        // Lost a race with another join of the same user (e.g. the link opened in two tabs): still not an error.
+        // Lost a race with another join of the same user (the link opened in two tabs): still not an error.
         if (joined.IsFailure && joined.Error == RoomErrors.MemberAlreadyExists)
         {
-            return new JoinRoomResponse { Room = room.ToSummary(request.userId), NewMember = null };
+            return new JoinRoomResponse { Room = RoomResponses.Summary(room, userId), NewMember = null };
         }
 
         return joined;

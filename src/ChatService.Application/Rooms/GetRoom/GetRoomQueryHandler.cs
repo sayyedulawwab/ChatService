@@ -1,47 +1,61 @@
-﻿using ChatService.Application.Abstractions.Messaging;
+using ChatService.Application.Abstractions.Data;
+using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms.GetRoom;
 
-internal sealed class GetRoomQueryHandler : IQueryHandler<GetRoomQuery, RoomDetailsResponse>
+internal sealed class GetRoomQueryHandler(IApplicationDbContext dbContext)
+    : IQueryHandler<GetRoomQuery, RoomDetailsResponse>
 {
-    private readonly IRoomRepository _roomRepository;
-    public GetRoomQueryHandler(IRoomRepository roomRepository)
+    public async Task<Result<RoomDetailsResponse>> HandleAsync(GetRoomQuery request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-    }
+        var userId = new UserId(request.UserId);
 
-    public async Task<Result<RoomDetailsResponse>> Handle(GetRoomQuery request, CancellationToken cancellationToken)
-    {
-        var room = await _roomRepository.GetByIdWithMembers(request.roomId);
+        Room? room = await dbContext.Rooms
+            .AsNoTracking()
+            .Include(room => room.Members)
+            .FirstOrDefaultAsync(room => room.Id == new RoomId(request.RoomId), cancellationToken);
 
         if (room is null)
         {
             return Result.Failure<RoomDetailsResponse>(RoomErrors.NotFound);
         }
 
-        var isMember = room.IsMember(request.userId);
+        bool isMember = room.IsMember(userId);
 
         if (room.IsPrivate && !isMember)
         {
             return Result.Failure<RoomDetailsResponse>(RoomErrors.NotMember);
         }
 
-        var roomResponse = new RoomDetailsResponse()
+        List<MemberResponse> members = [];
+
+        if (isMember)
         {
-            Id = room.Id,
-            Name = room.Name,
+            List<UserId> memberIds = [.. room.Members.Select(member => member.UserId)];
+
+            Dictionary<Guid, string> namesById = await dbContext.Users
+                .AsNoTracking()
+                .Where(user => memberIds.Contains(user.Id))
+                .ToDictionaryAsync(user => user.Id.Value, user => user.Name.Value, cancellationToken);
+
+            members = [.. room.Members
+                .OrderBy(member => member.JoinedOnUtc)
+                .Select(member => RoomResponses.Member(member, namesById.GetValueOrDefault(member.UserId.Value, "Unknown user")))];
+        }
+
+        var roomResponse = new RoomDetailsResponse
+        {
+            Id = room.Id.Value,
+            Name = room.Name.Value,
             IsPrivate = room.IsPrivate,
             IsMember = isMember,
             InviteCode = isMember ? room.InviteCode : null,
-            CreatedOn = room.CreatedOn,
-            Members = isMember
-                ? room.Members
-                    .OrderBy(member => member.JoinedOn)
-                    .Select(member => member.ToResponse(member.User))
-                    .ToList()
-                : []
+            CreatedOnUtc = room.CreatedOnUtc,
+            Members = members
         };
 
         return roomResponse;

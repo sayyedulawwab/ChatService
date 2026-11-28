@@ -1,5 +1,6 @@
-﻿using ChatService.Application.Abstractions.Messaging;
+using ChatService.Application.Abstractions.Messaging;
 
 namespace ChatService.Application.Rooms.JoinRoom;
 
-public record JoinRoomCommand(long roomId, long userId, string? password) : ICommand<JoinRoomResponse>;
+/// <param name="Password">Required for a private room, ignored for a public one.</param>
+public record JoinRoomCommand(Guid RoomId, Guid UserId, string? Password) : ICommand<JoinRoomResponse>;

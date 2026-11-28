@@ -1,4 +1,7 @@
+using ChatService.Domain.Abstractions;
 using ChatService.Domain.Conversations;
+using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
 
 namespace ChatService.Domain.UnitTests.Conversations;
 
@@ -7,93 +10,116 @@ public class ConversationTests
     private static readonly DateTime Now = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
-    public void Create_Should_CreateGroupConversation_WhenRoomIdAndNoParticipants()
+    public void CreateForRoom_Should_BeGroupWithoutParticipants()
     {
-        var conversation = Conversation.Create(roomId: 7, participants: [], isGroup: true, Now);
+        var roomId = RoomId.New();
 
-        Assert.Equal(7, conversation.RoomId);
+        var conversation = Conversation.CreateForRoom(roomId, Now);
+
         Assert.True(conversation.IsGroup);
+        Assert.Equal(roomId, conversation.RoomId);
         Assert.Empty(conversation.Participants);
-        Assert.Equal(Now, conversation.CreatedOn);
+        Assert.Null(conversation.DirectKey);
     }
 
     [Fact]
-    public void Create_Should_Throw_WhenGroupConversationHasNoRoomId()
+    public void CreateDirect_Should_SortParticipants_WhicheverUserStartsIt()
     {
-        Assert.Throws<ArgumentException>(() => Conversation.Create(roomId: null, participants: [], isGroup: true, Now));
-    }
+        UserId first = new(Guid.Parse("00000000-0000-0000-0000-000000000002"));
+        UserId second = new(Guid.Parse("00000000-0000-0000-0000-000000000001"));
 
-    [Fact]
-    public void Create_Should_Throw_WhenGroupConversationHasParticipants()
-    {
-        Assert.Throws<ArgumentException>(() => Conversation.Create(roomId: 7, participants: [1, 2], isGroup: true, Now));
-    }
+        Conversation conversation = Conversation.CreateDirect(first, second, Now).Value;
 
-    [Fact]
-    public void Create_Should_CreateDirectConversation_WhenTwoParticipantsAndNoRoomId()
-    {
-        var conversation = Conversation.Create(roomId: null, participants: [1, 2], isGroup: false, Now);
-
-        Assert.Null(conversation.RoomId);
         Assert.False(conversation.IsGroup);
-        Assert.Equal([1L, 2L], conversation.Participants);
+        Assert.Null(conversation.RoomId);
+        Assert.Equal([second, first], conversation.Participants);
+    }
+
+    [Fact]
+    public void CreateDirect_Should_ReturnCannotMessageYourself_WhenUsersAreTheSame()
+    {
+        var userId = UserId.New();
+
+        Result<Conversation> result = Conversation.CreateDirect(userId, userId, Now);
+
+        Assert.Equal(ConversationErrors.CannotMessageYourself, result.Error);
+    }
+
+    [Fact]
+    public void DirectKeyFor_Should_BeTheSame_WhenUsersAreSwapped()
+    {
+        var first = UserId.New();
+        var second = UserId.New();
+
+        Assert.Equal(Conversation.DirectKeyFor(first, second), Conversation.DirectKeyFor(second, first));
+    }
+
+    [Fact]
+    public void CreateDirect_Should_SetDirectKeyForThePair()
+    {
+        var first = UserId.New();
+        var second = UserId.New();
+
+        Conversation conversation = Conversation.CreateDirect(first, second, Now).Value;
+
+        Assert.Equal(Conversation.DirectKeyFor(first, second), conversation.DirectKey);
+    }
+
+    [Fact]
+    public void OtherParticipant_Should_ReturnTheOtherUser()
+    {
+        var first = UserId.New();
+        var second = UserId.New();
+        Conversation conversation = Conversation.CreateDirect(first, second, Now).Value;
+
+        Assert.Equal(second, conversation.OtherParticipant(first));
+        Assert.Equal(first, conversation.OtherParticipant(second));
+    }
+
+    [Fact]
+    public void OtherParticipant_Should_Throw_WhenUserIsNotAParticipant()
+    {
+        Conversation conversation = Conversation.CreateDirect(UserId.New(), UserId.New(), Now).Value;
+
+        Assert.Throws<InvalidOperationException>(() => conversation.OtherParticipant(UserId.New()));
+    }
+
+    [Fact]
+    public void MarkActivity_Should_MoveUpdatedOnForward_WhenLater()
+    {
+        var conversation = Conversation.CreateForRoom(RoomId.New(), Now);
+
+        conversation.MarkActivity(Now.AddMinutes(1));
+
+        Assert.Equal(Now.AddMinutes(1), conversation.UpdatedOnUtc);
+    }
+
+    [Fact]
+    public void MarkActivity_Should_KeepUpdatedOn_WhenEarlier()
+    {
+        var conversation = Conversation.CreateForRoom(RoomId.New(), Now);
+
+        conversation.MarkActivity(Now.AddMinutes(-1));
+
+        Assert.Equal(Now, conversation.UpdatedOnUtc);
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    public void Create_Should_Throw_WhenDirectConversationDoesNotHaveTwoParticipants(int count)
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void MessageContentCreate_Should_ReturnInvalid_WhenBlank(string? content)
     {
-        var participants = Enumerable.Range(1, count).Select(i => (long)i).ToList();
+        Result<MessageContent> result = MessageContent.Create(content);
 
-        Assert.Throws<ArgumentException>(() => Conversation.Create(roomId: null, participants, isGroup: false, Now));
+        Assert.Equal(MessageContent.Invalid, result.Error);
     }
 
     [Fact]
-    public void CreateDirect_Should_SortParticipants_SoEitherUserFindsTheSameConversation()
+    public void MessageContentCreate_Should_ReturnInvalid_WhenTooLong()
     {
-        var conversation = Conversation.CreateDirect(9, 4, Now);
+        Result<MessageContent> result = MessageContent.Create(new string('a', MessageContent.MaxLength + 1));
 
-        Assert.Equal([4L, 9L], conversation.Participants);
-        Assert.Equal(9, conversation.OtherParticipant(4));
-        Assert.Equal(4, conversation.OtherParticipant(9));
-    }
-
-    [Fact]
-    public void DirectKey_Should_BeTheSameWhicheverUserStarts_AndNullForRooms()
-    {
-        Assert.Equal("4:9", Conversation.CreateDirect(9, 4, Now).DirectKey);
-        Assert.Equal("4:9", Conversation.CreateDirect(4, 9, Now).DirectKey);
-        Assert.Null(Conversation.CreateForRoom(7, Now).DirectKey);
-    }
-
-    [Fact]
-    public void CreateDirect_Should_Throw_WhenBothParticipantsAreTheSameUser()
-    {
-        Assert.Throws<ArgumentException>(() => Conversation.CreateDirect(4, 4, Now));
-    }
-
-    [Fact]
-    public void OtherParticipant_Should_Throw_ForRoomConversationOrNonParticipant()
-    {
-        Assert.Throws<InvalidOperationException>(() => Conversation.CreateForRoom(7, Now).OtherParticipant(1));
-        Assert.Throws<InvalidOperationException>(() => Conversation.CreateDirect(1, 2, Now).OtherParticipant(3));
-    }
-
-    [Fact]
-    public void MarkActivity_Should_OnlyMoveUpdatedOnForward()
-    {
-        var conversation = Conversation.CreateForRoom(7, Now);
-
-        conversation.MarkActivity(Now.AddMinutes(5));
-        conversation.MarkActivity(Now.AddMinutes(1));
-
-        Assert.Equal(Now.AddMinutes(5), conversation.UpdatedOn);
-    }
-
-    [Fact]
-    public void Create_Should_Throw_WhenDirectConversationHasRoomId()
-    {
-        Assert.Throws<ArgumentException>(() => Conversation.Create(roomId: 7, participants: [1, 2], isGroup: false, Now));
+        Assert.Equal(MessageContent.Invalid, result.Error);
     }
 }

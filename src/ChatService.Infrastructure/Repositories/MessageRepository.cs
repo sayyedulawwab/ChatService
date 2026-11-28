@@ -1,52 +1,36 @@
-﻿using ChatService.Domain.Conversations;
+﻿using ChatService.Application.Conversations;
+using ChatService.Domain.Conversations;
 using ChatService.Infrastructure.Data;
 using MongoDB.Driver;
 
 namespace ChatService.Infrastructure.Repositories;
 
-public class MessageRepository : IMessageRepository
+internal sealed class MessageRepository(MongoDbContext context) : IMessageRepository
 {
-    private readonly IMongoCollection<Message> MessageCollection;
+    private readonly IMongoCollection<Message> _messages = context.Messages;
 
-    public MessageRepository(MongoDbContext context)
+    public Task AddAsync(Message message, CancellationToken cancellationToken)
     {
-        MessageCollection = context.Messages;
+        return _messages.InsertOneAsync(message, options: null, cancellationToken);
     }
 
-    public async Task AddAsync(Message message)
+    public async Task<IReadOnlyList<Message>> GetLatestAsync(ConversationId conversationId, int skip, int limit, CancellationToken cancellationToken)
     {
-        await MessageCollection.InsertOneAsync(message, null);
+        FilterDefinition<Message> filter = Builders<Message>.Filter.Eq(message => message.ConversationId, conversationId);
+
+        // The id breaks ties between messages created in the same millisecond (UUIDv7 ids increase).
+        return await _messages.Find(filter)
+            .SortByDescending(message => message.CreatedOnUtc)
+            .ThenByDescending(message => message.Id)
+            .Skip(skip)
+            .Limit(limit)
+            .ToListAsync(cancellationToken);
     }
 
-    public async Task RemoveAsync(string id)
+    public async Task<Message?> GetLastAsync(ConversationId conversationId, CancellationToken cancellationToken)
     {
-        var filter = Builders<Message>.Filter.Eq(e => e.Id, id);
-        await MessageCollection.DeleteOneAsync(filter);
-    }
+        IReadOnlyList<Message> messages = await GetLatestAsync(conversationId, 0, 1, cancellationToken);
 
-    public async Task UpdateAsync(string id, Message message)
-    {
-        var filter = Builders<Message>.Filter.Eq(e => e.Id, id);
-        await MessageCollection.ReplaceOneAsync(filter, message, new ReplaceOptions());
-    }
-
-    public async Task<List<Message>> GetLatestByConversationIdAsync(string conversationId, int skip, int limit)
-    {
-        var filter = Builders<Message>.Filter.Eq(m => m.ConversationId, conversationId);
-
-        // Id breaks ties between messages created in the same millisecond (ObjectIds increase).
-        return await MessageCollection.Find(filter)
-                                      .SortByDescending(m => m.CreatedOn)
-                                      .ThenByDescending(m => m.Id)
-                                      .Skip(skip)
-                                      .Limit(limit)
-                                      .ToListAsync();
-    }
-
-    public async Task<Message?> GetLastAsync(string conversationId)
-    {
-        var messages = await GetLatestByConversationIdAsync(conversationId, 0, 1);
-
-        return messages.FirstOrDefault();
+        return messages.Count == 0 ? null : messages[0];
     }
 }

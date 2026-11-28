@@ -1,68 +1,67 @@
-using ChatService.Application.Abstractions.Clock;
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Conversations;
 using ChatService.Domain.Rooms;
 using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Conversations.SendRoomMessage;
 
-internal sealed class SendRoomMessageCommandHandler : ICommandHandler<SendRoomMessageCommand, MessageResponse>
+internal sealed class SendRoomMessageCommandHandler(
+    IApplicationDbContext dbContext,
+    IConversationRepository conversationRepository,
+    IMessageRepository messageRepository,
+    TimeProvider timeProvider)
+    : ICommandHandler<SendRoomMessageCommand, MessageResponse>
 {
-    private readonly IRoomRepository _roomRepository;
-    private readonly IConversationRepository _conversationRepository;
-    private readonly IMessageRepository _messageRepository;
-    private readonly IUserRepository _userRepository;
-    private readonly IDateTimeProvider _dateTimeProvider;
-
-    public SendRoomMessageCommandHandler(
-        IRoomRepository roomRepository,
-        IConversationRepository conversationRepository,
-        IMessageRepository messageRepository,
-        IUserRepository userRepository,
-        IDateTimeProvider dateTimeProvider)
+    public async Task<Result<MessageResponse>> HandleAsync(SendRoomMessageCommand request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-        _conversationRepository = conversationRepository;
-        _messageRepository = messageRepository;
-        _userRepository = userRepository;
-        _dateTimeProvider = dateTimeProvider;
-    }
+        Result<MessageContent> content = MessageContent.Create(request.Content);
 
-    public async Task<Result<MessageResponse>> Handle(SendRoomMessageCommand request, CancellationToken cancellationToken)
-    {
-        var room = await _roomRepository.GetById(request.roomId);
+        if (content.IsFailure)
+        {
+            return Result.Failure<MessageResponse>(ValidationError.Collect(content));
+        }
+
+        var roomId = new RoomId(request.RoomId);
+        var senderId = new UserId(request.SenderId);
+
+        Room? room = await dbContext.Rooms
+            .AsNoTracking()
+            .Include(room => room.Members)
+            .FirstOrDefaultAsync(room => room.Id == roomId, cancellationToken);
 
         if (room is null)
         {
             return Result.Failure<MessageResponse>(RoomErrors.NotFound);
         }
 
-        if (!await _roomRepository.IsMember(request.roomId, request.senderId))
+        if (!room.IsMember(senderId))
         {
             return Result.Failure<MessageResponse>(RoomErrors.NotMember);
         }
 
-        var sender = await _userRepository.GetById(request.senderId);
+        User? sender = await dbContext.Users.AsNoTracking().FirstOrDefaultAsync(user => user.Id == senderId, cancellationToken);
 
         if (sender is null)
         {
             return Result.Failure<MessageResponse>(UserErrors.NotFound);
         }
 
-        var now = _dateTimeProvider.UtcNow;
+        DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
         // Normally created with the room; this also heals a room whose conversation insert failed.
-        var conversation = await _conversationRepository.GetByRoomId(room.Id)
-            ?? await _conversationRepository.AddRoomConversationIfMissing(Conversation.CreateForRoom(room.Id, now));
+        Conversation conversation = await conversationRepository.GetByRoomIdAsync(room.Id, cancellationToken)
+            ?? await conversationRepository.AddRoomConversationIfMissingAsync(Conversation.CreateForRoom(room.Id, now), cancellationToken);
 
-        var message = Message.Create(conversation.Id, sender.Id, sender.Name, request.content.Trim(), now);
+        var message = Message.Create(conversation, sender, content.Value, now);
 
-        await _messageRepository.AddAsync(message);
+        await messageRepository.AddAsync(message, cancellationToken);
 
         conversation.MarkActivity(now);
-        await _conversationRepository.UpdateAsync(conversation.Id, conversation);
+        await conversationRepository.MarkActivityAsync(conversation, cancellationToken);
 
-        return MessagePaging.ToResponse(message, room.Id);
+        return MessagePaging.ToResponse(message, conversation);
     }
 }

@@ -2,11 +2,14 @@ namespace ChatService.Application.Conversations;
 
 public sealed class MessageResponse
 {
-    public required string Id { get; init; }
-    public required string ConversationId { get; init; }
-    public long? RoomId { get; init; }
-    public long SenderId { get; init; }
+    public Guid Id { get; init; }
+    public Guid ConversationId { get; init; }
+
+    /// <summary>Null for a direct message.</summary>
+    public Guid? RoomId { get; init; }
+
+    public Guid SenderId { get; init; }
     public required string SenderName { get; init; }
     public required string Content { get; init; }
-    public DateTime CreatedOn { get; init; }
+    public DateTime CreatedOnUtc { get; init; }
 }

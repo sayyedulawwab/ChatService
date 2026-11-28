@@ -1,45 +1,42 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Conversations;
 using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Conversations.GetDirectMessages;
 
-internal sealed class GetDirectMessagesQueryHandler : IQueryHandler<GetDirectMessagesQuery, MessagePageResponse>
+internal sealed class GetDirectMessagesQueryHandler(
+    IApplicationDbContext dbContext,
+    IConversationRepository conversationRepository,
+    IMessageRepository messageRepository)
+    : IQueryHandler<GetDirectMessagesQuery, MessagePageResponse>
 {
-    private readonly IConversationRepository _conversationRepository;
-    private readonly IMessageRepository _messageRepository;
-    private readonly IUserRepository _userRepository;
-
-    public GetDirectMessagesQueryHandler(
-        IConversationRepository conversationRepository,
-        IMessageRepository messageRepository,
-        IUserRepository userRepository)
+    public async Task<Result<MessagePageResponse>> HandleAsync(GetDirectMessagesQuery request, CancellationToken cancellationToken)
     {
-        _conversationRepository = conversationRepository;
-        _messageRepository = messageRepository;
-        _userRepository = userRepository;
-    }
+        var userId = new UserId(request.UserId);
+        var otherUserId = new UserId(request.OtherUserId);
 
-    public async Task<Result<MessagePageResponse>> Handle(GetDirectMessagesQuery request, CancellationToken cancellationToken)
-    {
-        if (request.userId == request.otherUserId)
+        if (userId == otherUserId)
         {
             return Result.Failure<MessagePageResponse>(ConversationErrors.CannotMessageYourself);
         }
 
-        if (await _userRepository.GetById(request.otherUserId) is null)
+        bool otherUserExists = await dbContext.Users.AnyAsync(user => user.Id == otherUserId, cancellationToken);
+
+        if (!otherUserExists)
         {
             return Result.Failure<MessagePageResponse>(UserErrors.NotFound);
         }
 
-        var conversation = await _conversationRepository.GetDirect(request.userId, request.otherUserId);
+        Conversation? conversation = await conversationRepository.GetDirectAsync(userId, otherUserId, cancellationToken);
 
         if (conversation is null)
         {
             return MessagePageResponse.Empty;
         }
 
-        return await MessagePaging.LoadPage(_messageRepository, conversation, request.page, request.pageSize);
+        return await MessagePaging.LoadPageAsync(messageRepository, conversation, request.Page, request.PageSize, cancellationToken);
     }
 }

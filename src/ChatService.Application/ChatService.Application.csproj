@@ -2,17 +2,13 @@
 
   <ItemGroup>
     <PackageReference Include="FluentValidation.DependencyInjectionExtensions" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="Scrutor" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ChatService.Domain\ChatService.Domain.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- Validators are internal; their unit tests live here. -->
-    <InternalsVisibleTo Include="ChatService.Application.UnitTests" />
   </ItemGroup>
 
 </Project>

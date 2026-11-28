@@ -1,5 +1,5 @@
-﻿using ChatService.Application.Abstractions.Messaging;
+using ChatService.Application.Abstractions.Messaging;
 
 namespace ChatService.Application.Rooms.GetRoom;
 
-public record GetRoomQuery(long roomId, long userId) : IQuery<RoomDetailsResponse>;
+public record GetRoomQuery(Guid RoomId, Guid UserId) : IQuery<RoomDetailsResponse>;

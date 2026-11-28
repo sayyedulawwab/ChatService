@@ -7,31 +7,32 @@ namespace ChatService.API.Hubs;
 /// </summary>
 public sealed class PresenceTracker
 {
-    private readonly Dictionary<long, HashSet<string>> _connectionsByUser = [];
+    private readonly Dictionary<Guid, HashSet<string>> _connectionsByUser = [];
     private readonly Lock _lock = new();
 
     /// <returns>True when this is the user's first connection, so they just came online.</returns>
-    public bool Connected(long userId, string connectionId)
+    public bool Connected(Guid userId, string connectionId)
     {
         lock (_lock)
         {
-            if (!_connectionsByUser.TryGetValue(userId, out var connections))
+            if (!_connectionsByUser.TryGetValue(userId, out HashSet<string>? connections))
             {
                 connections = [];
                 _connectionsByUser[userId] = connections;
             }
 
             connections.Add(connectionId);
+
             return connections.Count == 1;
         }
     }
 
     /// <returns>True when that was the user's last connection, so they just went offline.</returns>
-    public bool Disconnected(long userId, string connectionId)
+    public bool Disconnected(Guid userId, string connectionId)
     {
         lock (_lock)
         {
-            if (!_connectionsByUser.TryGetValue(userId, out var connections))
+            if (!_connectionsByUser.TryGetValue(userId, out HashSet<string>? connections))
             {
                 return false;
             }
@@ -44,11 +45,12 @@ public sealed class PresenceTracker
             }
 
             _connectionsByUser.Remove(userId);
+
             return true;
         }
     }
 
-    public IReadOnlyList<long> OnlineUsers()
+    public IReadOnlyList<Guid> OnlineUsers()
     {
         lock (_lock)
         {
@@ -56,11 +58,11 @@ public sealed class PresenceTracker
         }
     }
 
-    public IReadOnlyList<string> ConnectionsOf(long userId)
+    public IReadOnlyList<string> ConnectionsOf(Guid userId)
     {
         lock (_lock)
         {
-            return _connectionsByUser.TryGetValue(userId, out var connections) ? [.. connections] : [];
+            return _connectionsByUser.TryGetValue(userId, out HashSet<string>? connections) ? [.. connections] : [];
         }
     }
 }

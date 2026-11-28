@@ -1,40 +1,37 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Application.Exceptions;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms.LeaveRoom;
 
-internal sealed class LeaveRoomCommandHandler : ICommandHandler<LeaveRoomCommand>
+internal sealed class LeaveRoomCommandHandler(IApplicationDbContext dbContext)
+    : ICommandHandler<LeaveRoomCommand>
 {
-    private readonly IRoomRepository _roomRepository;
-    private readonly IUnitOfWork _unitOfWork;
-
-    public LeaveRoomCommandHandler(IRoomRepository roomRepository, IUnitOfWork unitOfWork)
+    public async Task<Result> HandleAsync(LeaveRoomCommand request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-        _unitOfWork = unitOfWork;
-    }
-
-    public async Task<Result> Handle(LeaveRoomCommand request, CancellationToken cancellationToken)
-    {
-        var room = await _roomRepository.GetByIdWithMembers(request.roomId);
+        Room? room = await dbContext.Rooms
+            .Include(room => room.Members)
+            .FirstOrDefaultAsync(room => room.Id == new RoomId(request.RoomId), cancellationToken);
 
         if (room is null)
         {
             return Result.Failure(RoomErrors.NotFound);
         }
 
-        if (!room.IsMember(request.userId))
-        {
-            return Result.Failure(RoomErrors.NotMember);
-        }
+        Result removed = room.RemoveMember(new UserId(request.UserId));
 
-        room.RemoveMember(request.userId);
+        if (removed.IsFailure)
+        {
+            return removed;
+        }
 
         try
         {
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await dbContext.SaveChangesAsync(cancellationToken);
         }
         catch (ConcurrencyException)
         {

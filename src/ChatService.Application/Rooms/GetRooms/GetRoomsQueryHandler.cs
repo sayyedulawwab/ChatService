@@ -1,25 +1,27 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms.GetRooms;
 
-internal sealed class GetRoomsQueryHandler : IQueryHandler<GetRoomsQuery, List<RoomSummaryResponse>>
+internal sealed class GetRoomsQueryHandler(IApplicationDbContext dbContext)
+    : IQueryHandler<GetRoomsQuery, IReadOnlyList<RoomSummaryResponse>>
 {
-    private readonly IRoomRepository _roomRepository;
-
-    public GetRoomsQueryHandler(IRoomRepository roomRepository)
+    public async Task<Result<IReadOnlyList<RoomSummaryResponse>>> HandleAsync(GetRoomsQuery request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-    }
+        var userId = new UserId(request.UserId);
 
-    public async Task<Result<List<RoomSummaryResponse>>> Handle(GetRoomsQuery request, CancellationToken cancellationToken)
-    {
-        var rooms = await _roomRepository.GetVisibleTo(request.userId);
+        List<Room> rooms = await dbContext.Rooms
+            .AsNoTracking()
+            .Include(room => room.Members)
+            .Where(room => room.PasswordHash == null || room.Members.Any(member => member.UserId == userId))
+            .OrderBy(room => room.Name)
+            .ThenBy(room => room.Id)
+            .ToListAsync(cancellationToken);
 
-        return rooms
-            .Select(room => room.ToSummary(request.userId))
-            .OrderBy(room => room.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return rooms.ConvertAll(room => RoomResponses.Summary(room, userId));
     }
 }

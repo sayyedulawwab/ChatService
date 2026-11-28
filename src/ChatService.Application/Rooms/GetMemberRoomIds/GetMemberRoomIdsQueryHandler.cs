@@ -1,18 +1,24 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
-using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms.GetMemberRoomIds;
 
-internal sealed class GetMemberRoomIdsQueryHandler : IQueryHandler<GetMemberRoomIdsQuery, List<long>>
+internal sealed class GetMemberRoomIdsQueryHandler(IApplicationDbContext dbContext)
+    : IQueryHandler<GetMemberRoomIdsQuery, IReadOnlyList<Guid>>
 {
-    private readonly IRoomRepository _roomRepository;
-
-    public GetMemberRoomIdsQueryHandler(IRoomRepository roomRepository)
+    public async Task<Result<IReadOnlyList<Guid>>> HandleAsync(GetMemberRoomIdsQuery request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-    }
+        var userId = new UserId(request.UserId);
 
-    public async Task<Result<List<long>>> Handle(GetMemberRoomIdsQuery request, CancellationToken cancellationToken) =>
-        await _roomRepository.GetRoomIdsForMember(request.userId);
+        List<Guid> roomIds = await dbContext.Rooms
+            .AsNoTracking()
+            .Where(room => room.Members.Any(member => member.UserId == userId))
+            .Select(room => room.Id.Value)
+            .ToListAsync(cancellationToken);
+
+        return roomIds;
+    }
 }

@@ -2,4 +2,4 @@ using ChatService.Application.Abstractions.Messaging;
 
 namespace ChatService.Application.Conversations.GetDirectMessages;
 
-public record GetDirectMessagesQuery(long userId, long otherUserId, int page, int pageSize) : IQuery<MessagePageResponse>;
+public record GetDirectMessagesQuery(Guid UserId, Guid OtherUserId, int Page, int PageSize) : IQuery<MessagePageResponse>;
