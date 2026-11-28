@@ -32,8 +32,16 @@ jobs:
       - name: Build
         run: dotnet build ChatService.slnx --no-restore --configuration Release
 
+      # The build regenerates the OpenAPI document ChatClient's types come from; a stale committed copy fails here.
+      - name: OpenAPI document is committed and current
+        run: git diff --exit-code -- src/ChatService.API/ChatService.API.json
+
       - name: Unit and architecture tests
         run: |
           dotnet test --project tests/ChatService.Domain.UnitTests --no-build --configuration Release
           dotnet test --project tests/ChatService.Application.UnitTests --no-build --configuration Release
           dotnet test --project tests/ChatService.ArchitectureTests --no-build --configuration Release
+
+      # Testcontainers starts PostgreSQL and MongoDB in the runner's Docker.
+      - name: Integration tests
+        run: dotnet test --project tests/ChatService.IntegrationTests --no-build --configuration Release

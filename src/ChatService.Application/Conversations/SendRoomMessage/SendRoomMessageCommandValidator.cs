@@ -1,14 +1,15 @@
+using ChatService.Domain.Conversations;
 using FluentValidation;
 
 namespace ChatService.Application.Conversations.SendRoomMessage;
 
-internal sealed class SendRoomMessageCommandValidator : AbstractValidator<SendRoomMessageCommand>
+public class SendRoomMessageCommandValidator : AbstractValidator<SendRoomMessageCommand>
 {
     public SendRoomMessageCommandValidator()
     {
-        RuleFor(command => command.roomId).GreaterThan(0);
-        RuleFor(command => command.content)
+        RuleFor(c => c.RoomId).NotEmpty();
+        RuleFor(c => c.Content)
             .Must(content => !string.IsNullOrWhiteSpace(content)).WithMessage("A message can't be empty.")
-            .MaximumLength(MessagePaging.MaxContentLength);
+            .MaximumLength(MessageContent.MaxLength);
     }
 }

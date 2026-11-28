@@ -1,30 +1,30 @@
-﻿namespace ChatService.Domain.Users;
-public sealed class User
+﻿using ChatService.Domain.Abstractions;
+
+namespace ChatService.Domain.Users;
+
+public sealed class User : Entity<UserId>
 {
-    private User(string name, string email, string passwordHash, DateTime createdOn)
+    private User(UserId id, UserName name, Email email, string passwordHash, DateTime createdOnUtc) : base(id)
     {
         Name = name;
         Email = email;
         PasswordHash = passwordHash;
-        CreatedOn = createdOn;
+        CreatedOnUtc = createdOnUtc;
     }
 
-#pragma warning disable CS8618 // Used by EF Core, which sets the properties.
-    private User()
-    {
-    }
-#pragma warning restore CS8618
-
-    public long Id { get; private set; }
-    public string Name { get; private set; }
-    public string Email { get; private set; }
+    public UserName Name { get; private set; }
+    public Email Email { get; private set; }
     public string PasswordHash { get; private set; }
-    public DateTime CreatedOn { get; private set; }
+    public DateTime CreatedOnUtc { get; private set; }
 
-    public static User Create(string name, string email, string passwordHash, DateTime createdOn)
+    public static User Create(UserName name, Email email, string passwordHash, DateTime createdOnUtc)
     {
-        var user = new User(name, email, passwordHash, createdOn);
+        return new User(UserId.New(), name, email, passwordHash, createdOnUtc);
+    }
 
-        return user;
+    // Used when the stored hash was made with an older work factor and is replaced at login.
+    public void UpdatePasswordHash(string passwordHash)
+    {
+        PasswordHash = passwordHash;
     }
 }

@@ -1,27 +1,27 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms.GetRoomByInvite;
 
-internal sealed class GetRoomByInviteQueryHandler : IQueryHandler<GetRoomByInviteQuery, RoomSummaryResponse>
+internal sealed class GetRoomByInviteQueryHandler(IApplicationDbContext dbContext)
+    : IQueryHandler<GetRoomByInviteQuery, RoomSummaryResponse>
 {
-    private readonly IRoomRepository _roomRepository;
-
-    public GetRoomByInviteQueryHandler(IRoomRepository roomRepository)
+    public async Task<Result<RoomSummaryResponse>> HandleAsync(GetRoomByInviteQuery request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-    }
-
-    public async Task<Result<RoomSummaryResponse>> Handle(GetRoomByInviteQuery request, CancellationToken cancellationToken)
-    {
-        var room = await _roomRepository.GetByInviteCodeWithMembers(request.inviteCode);
+        Room? room = await dbContext.Rooms
+            .AsNoTracking()
+            .Include(room => room.Members)
+            .FirstOrDefaultAsync(room => room.InviteCode == request.InviteCode, cancellationToken);
 
         if (room is null)
         {
             return Result.Failure<RoomSummaryResponse>(RoomErrors.InviteNotFound);
         }
 
-        return room.ToSummary(request.userId);
+        return RoomResponses.Summary(room, new UserId(request.UserId));
     }
 }

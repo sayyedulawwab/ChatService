@@ -1,16 +1,15 @@
+using ChatService.Domain.Rooms;
 using FluentValidation;
 
 namespace ChatService.Application.Rooms.CreateRoom;
 
-internal sealed class CreateRoomCommandValidator : AbstractValidator<CreateRoomCommand>
+public class CreateRoomCommandValidator : AbstractValidator<CreateRoomCommand>
 {
     public CreateRoomCommandValidator()
     {
-        RuleFor(command => command.name)
+        RuleFor(c => c.Name)
             .Must(name => !string.IsNullOrWhiteSpace(name)).WithMessage("A room needs a name.")
-            .MaximumLength(100);
-
-        RuleFor(command => command.password)
-            .MaximumLength(100);
+            .MaximumLength(RoomName.MaxLength);
+        RuleFor(c => c.Password).RoomPassword();
     }
 }

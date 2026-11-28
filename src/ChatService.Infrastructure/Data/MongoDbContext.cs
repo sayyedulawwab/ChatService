@@ -1,7 +1,9 @@
-﻿using ChatService.Domain.Conversations;
+﻿using ChatService.Domain.Abstractions;
+using ChatService.Domain.Conversations;
+using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
-using MongoDB.Bson.Serialization.IdGenerators;
 using MongoDB.Bson.Serialization.Serializers;
 using MongoDB.Driver;
 
@@ -15,80 +17,74 @@ public sealed class MongoDbContext : IDisposable
     static MongoDbContext()
     {
         // Mapping lives here so the Domain stays free of MongoDB attributes.
-        BsonClassMap.TryRegisterClassMap<Conversation>(map =>
-        {
-            map.AutoMap();
-            map.MapIdMember(c => c.Id)
-                .SetIdGenerator(StringObjectIdGenerator.Instance)
-                .SetSerializer(new StringSerializer(BsonType.ObjectId));
-        });
+        var guids = new GuidSerializer(GuidRepresentation.Standard);
+        var strings = new StringSerializer();
 
-        BsonClassMap.TryRegisterClassMap<Message>(map =>
-        {
-            map.AutoMap();
-            map.MapIdMember(m => m.Id)
-                .SetIdGenerator(StringObjectIdGenerator.Instance)
-                .SetSerializer(new StringSerializer(BsonType.ObjectId));
-        });
+        BsonSerializer.TryRegisterSerializer(new ValueObjectSerializer<ConversationId, Guid>(id => id.Value, value => new ConversationId(value), guids));
+        BsonSerializer.TryRegisterSerializer(new ValueObjectSerializer<MessageId, Guid>(id => id.Value, value => new MessageId(value), guids));
+        BsonSerializer.TryRegisterSerializer(new ValueObjectSerializer<UserId, Guid>(id => id.Value, value => new UserId(value), guids));
+        BsonSerializer.TryRegisterSerializer(new ValueObjectSerializer<RoomId, Guid>(id => id.Value, value => new RoomId(value), guids));
+
+        // A stored value that fails its own rules is a bug, so .Value throwing there is intended.
+        BsonSerializer.TryRegisterSerializer(new ValueObjectSerializer<UserName, string>(name => name.Value, value => UserName.Create(value).Value, strings));
+        BsonSerializer.TryRegisterSerializer(new ValueObjectSerializer<MessageContent, string>(content => content.Value, value => MessageContent.Create(value).Value, strings));
+
+        // Ids are made in the domain, so no id generator is set.
+        BsonClassMap.TryRegisterClassMap<Entity<ConversationId>>(map => map.MapIdMember(entity => entity.Id));
+        BsonClassMap.TryRegisterClassMap<Entity<MessageId>>(map => map.MapIdMember(entity => entity.Id));
+        BsonClassMap.TryRegisterClassMap<Conversation>(map => map.AutoMap());
+        BsonClassMap.TryRegisterClassMap<Message>(map => map.AutoMap());
     }
 
     public MongoDbContext(string connectionString, string databaseName)
     {
         _client = new MongoClient(connectionString);
         _database = _client.GetDatabase(databaseName);
+
         CreateIndexes();
     }
 
+    public IMongoCollection<Conversation> Conversations => _database.GetCollection<Conversation>("conversations");
+
+    public IMongoCollection<Message> Messages => _database.GetCollection<Message>("messages");
+
+    public IMongoDatabase Database => _database;
+
     public void Dispose() => _client.Dispose();
-
-    public IMongoCollection<Conversation> Conversations => _database.GetCollection<Conversation>("Conversations");
-    public IMongoCollection<Message> Messages => _database.GetCollection<Message>("Messages");
-
-    public IMongoCollection<TEntity> GetCollection<TEntity>(string collectionName)
-    {
-        return _database.GetCollection<TEntity>(collectionName);
-    }
 
     private void CreateIndexes()
     {
-        // Databases created before the unique room index have a plain RoomId_1 index with the same
-        // key; drop it so the unique one below can be created.
-        var existingIndexNames = Conversations.Indexes.List().ToList()
-            .Select(index => index["name"].AsString);
-        if (existingIndexNames.Contains("RoomId_1"))
-        {
-            Conversations.Indexes.DropOne("RoomId_1");
-        }
-
         // One conversation per room. Partial, because direct conversations have no room id.
         Conversations.Indexes.CreateOne(new CreateIndexModel<Conversation>(
-            Builders<Conversation>.IndexKeys.Ascending(c => c.RoomId),
+            Builders<Conversation>.IndexKeys.Ascending(conversation => conversation.RoomId),
             new CreateIndexOptions<Conversation>
             {
                 Name = "ux_room_conversation",
                 Unique = true,
-                PartialFilterExpression = Builders<Conversation>.Filter.Eq(c => c.IsGroup, true)
+                PartialFilterExpression = Builders<Conversation>.Filter.Eq(conversation => conversation.IsGroup, true)
             }));
 
-        // One conversation per pair of users. Partial on the field's type, so rooms (null) and
-        // direct conversations stored before the field existed are left out.
+        // One conversation per pair of users. Partial on the field's type, so rooms (null) are left out.
         Conversations.Indexes.CreateOne(new CreateIndexModel<Conversation>(
-            Builders<Conversation>.IndexKeys.Ascending(c => c.DirectKey),
+            Builders<Conversation>.IndexKeys.Ascending(conversation => conversation.DirectKey),
             new CreateIndexOptions<Conversation>
             {
                 Name = "ux_direct_conversation",
                 Unique = true,
-                PartialFilterExpression = Builders<Conversation>.Filter.Type(c => c.DirectKey, BsonType.String)
+                PartialFilterExpression = Builders<Conversation>.Filter.Type(conversation => conversation.DirectKey, BsonType.String)
             }));
 
         // Direct conversations of a user (multikey over the two participants).
         Conversations.Indexes.CreateOne(new CreateIndexModel<Conversation>(
-            Builders<Conversation>.IndexKeys.Ascending(c => c.Participants),
+            Builders<Conversation>.IndexKeys.Ascending(conversation => conversation.Participants),
             new CreateIndexOptions { Name = "ix_participants" }));
 
-        // History pages: newest first within a conversation.
+        // History pages: newest first within a conversation. UUIDv7 ids increase with time, so they break ties.
         Messages.Indexes.CreateOne(new CreateIndexModel<Message>(
-            Builders<Message>.IndexKeys.Ascending(m => m.ConversationId).Descending(m => m.CreatedOn).Descending(m => m.Id),
+            Builders<Message>.IndexKeys
+                .Ascending(message => message.ConversationId)
+                .Descending(message => message.CreatedOnUtc)
+                .Descending(message => message.Id),
             new CreateIndexOptions { Name = "ix_conversation_created" }));
     }
 }

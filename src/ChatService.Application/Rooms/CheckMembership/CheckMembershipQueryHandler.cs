@@ -1,27 +1,23 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
 
 namespace ChatService.Application.Rooms.CheckMembership;
 
-internal sealed class CheckMembershipQueryHandler : IQueryHandler<CheckMembershipQuery, bool>
+internal sealed class CheckMembershipQueryHandler(IApplicationDbContext dbContext)
+    : IQueryHandler<CheckMembershipQuery, bool>
 {
-    private readonly IRoomRepository _roomRepository;
-
-    public CheckMembershipQueryHandler(IRoomRepository roomRepository)
+    public async Task<Result<bool>> HandleAsync(CheckMembershipQuery request, CancellationToken cancellationToken)
     {
-        _roomRepository = roomRepository;
-    }
+        Result membership = await RoomAccess.CheckMemberAsync(dbContext, new RoomId(request.RoomId), new UserId(request.UserId), cancellationToken);
 
-    public async Task<Result<bool>> Handle(CheckMembershipQuery request, CancellationToken cancellationToken)
-    {
-        if (await _roomRepository.IsMember(request.roomId, request.userId))
+        if (membership.IsFailure)
         {
-            return true;
+            return Result.Failure<bool>(membership.Error);
         }
 
-        return await _roomRepository.GetById(request.roomId) is null
-            ? Result.Failure<bool>(RoomErrors.NotFound)
-            : Result.Failure<bool>(RoomErrors.NotMember);
+        return true;
     }
 }

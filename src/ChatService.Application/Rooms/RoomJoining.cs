@@ -1,36 +1,42 @@
-using ChatService.Application.Abstractions.Clock;
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Exceptions;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
 using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Rooms;
 
 /// <summary>The part of joining shared by password and invite-link joins, once access is decided.</summary>
 internal static class RoomJoining
 {
-    public static async Task<Result<JoinRoomResponse>> AddMember(
+    /// <param name="room">Tracked, with its members loaded.</param>
+    public static async Task<Result<JoinRoomResponse>> AddMemberAsync(
+        IApplicationDbContext dbContext,
         Room room,
-        long userId,
-        IUserRepository userRepository,
-        IUnitOfWork unitOfWork,
-        IDateTimeProvider dateTimeProvider,
+        UserId userId,
+        DateTime now,
         CancellationToken cancellationToken)
     {
-        var user = await userRepository.GetById(userId);
+        User? user = await dbContext.Users.AsNoTracking().FirstOrDefaultAsync(user => user.Id == userId, cancellationToken);
 
         if (user is null)
         {
             return Result.Failure<JoinRoomResponse>(UserErrors.NotFound);
         }
 
-        var member = room.AddMember(userId, Role.Member, dateTimeProvider.UtcNow);
+        Result<Member> member = room.AddMember(userId, now);
+
+        if (member.IsFailure)
+        {
+            return Result.Failure<JoinRoomResponse>(member.Error);
+        }
 
         try
         {
-            await unitOfWork.SaveChangesAsync(cancellationToken);
+            await dbContext.SaveChangesAsync(cancellationToken);
         }
-        catch (ConcurrencyException)
+        catch (UniqueConstraintException)
         {
             // A concurrent join for the same user won the unique (user, room) index.
             return Result.Failure<JoinRoomResponse>(RoomErrors.MemberAlreadyExists);
@@ -38,8 +44,8 @@ internal static class RoomJoining
 
         return new JoinRoomResponse
         {
-            Room = room.ToSummary(userId),
-            NewMember = member.ToResponse(user)
+            Room = RoomResponses.Summary(room, userId),
+            NewMember = RoomResponses.Member(member.Value, user.Name.Value)
         };
     }
 }

@@ -1,26 +1,22 @@
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
-using ChatService.Domain.Users;
 
 namespace ChatService.Application.Users.SearchUsers;
 
-internal sealed class SearchUsersQueryHandler : IQueryHandler<SearchUsersQuery, List<UserSummaryResponse>>
+internal sealed class SearchUsersQueryHandler(IUserQueryRepository userQueryRepository)
+    : IQueryHandler<SearchUsersQuery, IReadOnlyList<UserResponse>>
 {
     private const int MaxResults = 20;
 
-    private readonly IUserRepository _userRepository;
-
-    public SearchUsersQueryHandler(IUserRepository userRepository)
+    public async Task<Result<IReadOnlyList<UserResponse>>> HandleAsync(SearchUsersQuery request, CancellationToken cancellationToken)
     {
-        _userRepository = userRepository;
-    }
+        // Name only: matching emails would let any user test whether an address is registered.
+        IReadOnlyList<UserResponse> users = await userQueryRepository.SearchByNameAsync(
+            request.Search?.Trim(),
+            request.UserId,
+            MaxResults,
+            cancellationToken);
 
-    public async Task<Result<List<UserSummaryResponse>>> Handle(SearchUsersQuery request, CancellationToken cancellationToken)
-    {
-        var users = await _userRepository.Search(request.search?.Trim(), request.userId, MaxResults);
-
-        return users
-            .Select(user => new UserSummaryResponse { Id = user.Id, Name = user.Name })
-            .ToList();
+        return Result.Success(users);
     }
 }

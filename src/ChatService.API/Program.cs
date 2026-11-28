@@ -1,65 +1,56 @@
+using Asp.Versioning;
+using ChatService.API;
 using ChatService.API.Extensions;
 using ChatService.API.Hubs;
 using ChatService.Application;
 using ChatService.Infrastructure;
-using Microsoft.OpenApi;
 
-var builder = WebApplication.CreateBuilder(args);
+WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
 builder.Services
     .AddApplication()
+    .AddPresentation(builder.Configuration)
     .AddInfrastructure(builder.Configuration);
 
-builder.Services.AddSignalR();
-builder.Services.AddSingleton<PresenceTracker>();
-builder.Services.AddControllers();
-// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(option =>
+builder.Services.AddApiVersioning(options =>
 {
-    option.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
-    {
-        In = ParameterLocation.Header,
-        Description = "Enter a valid JSON web token here",
-        Name = "Authorization",
-        Type = SecuritySchemeType.Http,
-        BearerFormat = "JWT",
-        Scheme = "Bearer"
-    });
-    option.AddSecurityRequirement(document => new OpenApiSecurityRequirement
-    {
-        [new OpenApiSecuritySchemeReference("Bearer", document)] = []
-    });
-
+    options.DefaultApiVersion = new ApiVersion(1);
+    options.ReportApiVersions = true;
+    // The version is part of every route (api/v1/...), so the URL is the only place it is read from.
+    options.ApiVersionReader = new UrlSegmentApiVersionReader();
+})
+.AddMvc()
+.AddApiExplorer(options =>
+{
+    options.GroupNameFormat = "'v'V";
+    options.SubstituteApiVersionInUrl = true;
 });
 
-builder.Services.AddCors(options =>
-    options.AddPolicy("ChatClient", policy =>
-        policy.WithOrigins("http://localhost:5173")
-            .AllowAnyHeader()
-            .AllowAnyMethod()
-            .AllowCredentials()));
+WebApplication app = builder.Build();
 
-var app = builder.Build();
-
-// Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
-    app.UseSwagger();
-    app.UseSwaggerUI();
-
-    app.ApplyMigrations();
+    app.UseSwaggerWithUi();
+    await app.PrepareDevelopmentDatabaseAsync();
 }
 
-// CORS must run before authentication so preflight requests aren't rejected.
-app.UseCors("ChatClient");
+app.UseExceptionHandler();
+// Responses the framework ends without a body (401 and 403 from authentication, 404 for an unknown route)
+// get a ProblemDetails body too, so clients parse every error the same way.
+app.UseStatusCodePages();
 
+// CORS must run before authentication so preflight requests aren't rejected.
+app.UseCors(ChatService.API.DependencyInjection.CorsPolicyName);
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 app.MapControllers();
-
+// The JWT handler reads the hub's token from the query string on this path only (JwtBearerOptionsSetup.HubPath).
 app.MapHub<ChatHub>("/chat");
+
+// Anonymous liveness and readiness probe. The default response is the plain text status
+// (Healthy, Unhealthy) with 200 or 503, and nothing else.
+app.MapHealthChecks("/health").AllowAnonymous();
 
 await app.RunAsync();

@@ -9,6 +9,7 @@
     <Project Path="tests/ChatService.Application.UnitTests/ChatService.Application.UnitTests.csproj" />
     <Project Path="tests/ChatService.ArchitectureTests/ChatService.ArchitectureTests.csproj" />
     <Project Path="tests/ChatService.Domain.UnitTests/ChatService.Domain.UnitTests.csproj" />
+    <Project Path="tests/ChatService.IntegrationTests/ChatService.IntegrationTests.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path=".editorconfig" />

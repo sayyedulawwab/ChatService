@@ -1,60 +1,73 @@
-﻿namespace ChatService.Domain.Rooms;
+﻿using ChatService.Domain.Abstractions;
+using ChatService.Domain.Users;
 
-public class Room
+namespace ChatService.Domain.Rooms;
+
+public sealed class Room : Entity<RoomId>
 {
-    private Room(string name, string? passwordHash, string inviteCode, DateTime createdOn)
+    public const int InviteCodeMaxLength = 32;
+
+    private readonly List<Member> _members = [];
+
+    private Room(RoomId id, RoomName name, string? passwordHash, string inviteCode, DateTime createdOnUtc) : base(id)
     {
         Name = name;
         PasswordHash = passwordHash;
         InviteCode = inviteCode;
-        CreatedOn = createdOn;
+        CreatedOnUtc = createdOnUtc;
     }
 
-    public long Id { get; private set; }
-    public string Name { get; private set; }
-    public string? PasswordHash { get; private set; } // null for a public room
+    public RoomName Name { get; private set; }
+
+    /// <summary>Null for a public room.</summary>
+    public string? PasswordHash { get; private set; }
+
+    /// <summary>Joining with this code skips the password, so only members see it.</summary>
     public string InviteCode { get; private set; }
-    public DateTime CreatedOn { get; private set; }
-    public List<Member> Members { get; private set; } = [];
+
+    public DateTime CreatedOnUtc { get; private set; }
+
+    public IReadOnlyList<Member> Members => _members;
 
     public bool IsPrivate => PasswordHash is not null;
 
-    public static Room Create(string name, string? passwordHash, string inviteCode, DateTime createdOn)
+    /// <summary>Creates the room with its creator as its first member and admin.</summary>
+    public static Room Create(RoomName name, string? passwordHash, string inviteCode, UserId creatorId, DateTime createdOnUtc)
     {
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            throw new ArgumentException("A room needs a name.", nameof(name));
-        }
+        var room = new Room(RoomId.New(), name, passwordHash, inviteCode, createdOnUtc);
 
-        if (string.IsNullOrWhiteSpace(inviteCode))
-        {
-            throw new ArgumentException("A room needs an invite code.", nameof(inviteCode));
-        }
+        room._members.Add(Member.Create(creatorId, room.Id, Role.Admin, createdOnUtc));
 
-        return new Room(name.Trim(), passwordHash, inviteCode, createdOn);
+        return room;
     }
 
-    public bool IsMember(long userId) => Members.Exists(member => member.UserId == userId);
+    public bool IsMember(UserId userId) => _members.Exists(member => member.UserId == userId);
 
-    public Member AddMember(long userId, Role role, DateTime joinedOn)
+    public Result<Member> AddMember(UserId userId, DateTime joinedOnUtc)
     {
         if (IsMember(userId))
         {
-            throw new InvalidOperationException(RoomErrors.MemberAlreadyExists.description);
+            return Result.Failure<Member>(RoomErrors.MemberAlreadyExists);
         }
 
-        var member = Member.Create(userId, Id, role, joinedOn);
+        var member = Member.Create(userId, Id, Role.Member, joinedOnUtc);
 
-        Members.Add(member);
+        _members.Add(member);
 
         return member;
     }
 
-    public void RemoveMember(long userId)
+    public Result RemoveMember(UserId userId)
     {
-        var member = Members.Find(member => member.UserId == userId)
-            ?? throw new InvalidOperationException(RoomErrors.NotMember.description);
+        Member? member = _members.Find(member => member.UserId == userId);
 
-        Members.Remove(member);
+        if (member is null)
+        {
+            return Result.Failure(RoomErrors.NotMember);
+        }
+
+        _members.Remove(member);
+
+        return Result.Success();
     }
 }

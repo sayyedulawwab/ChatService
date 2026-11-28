@@ -7,11 +7,11 @@ namespace ChatService.API.Hubs;
 public interface IChatClient
 {
     Task ReceiveMessage(MessageResponse message);
-    Task ReceiveDirectMessage(MessageResponse message, long recipientId);
-    Task UserTyping(long roomId, long userId, string username);
-    Task UserTypingDirect(long userId, string username);
-    Task UserJoinedRoom(long roomId, MemberResponse member);
-    Task UserLeftRoom(long roomId, long userId);
-    Task UserOnline(long userId);
-    Task UserOffline(long userId);
+    Task ReceiveDirectMessage(MessageResponse message, Guid recipientId);
+    Task UserTyping(Guid roomId, Guid userId, string username);
+    Task UserTypingDirect(Guid userId, string username);
+    Task UserJoinedRoom(Guid roomId, MemberResponse member);
+    Task UserLeftRoom(Guid roomId, Guid userId);
+    Task UserOnline(Guid userId);
+    Task UserOffline(Guid userId);
 }

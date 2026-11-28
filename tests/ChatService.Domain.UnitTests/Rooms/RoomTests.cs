@@ -1,4 +1,6 @@
+using ChatService.Domain.Abstractions;
 using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
 
 namespace ChatService.Domain.UnitTests.Rooms;
 
@@ -6,73 +8,112 @@ public class RoomTests
 {
     private static readonly DateTime Now = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
 
-    [Fact]
-    public void Create_Should_CreatePublicRoom_WhenNoPasswordHash()
-    {
-        var room = Room.Create("  General ", passwordHash: null, "abc123", Now);
+    private static Room CreateRoom(UserId creatorId, string? passwordHash = null) =>
+        Room.Create(RoomName.Create("General").Value, passwordHash, "invite", creatorId, Now);
 
-        Assert.Equal("General", room.Name);
-        Assert.False(room.IsPrivate);
-        Assert.Equal("abc123", room.InviteCode);
-        Assert.Empty(room.Members);
+    [Fact]
+    public void Create_Should_AddCreatorAsAdmin()
+    {
+        var creatorId = UserId.New();
+
+        Room room = CreateRoom(creatorId);
+
+        Member member = Assert.Single(room.Members);
+        Assert.Equal(creatorId, member.UserId);
+        Assert.Equal(Role.Admin, member.Role);
+        Assert.Equal(room.Id, member.RoomId);
     }
 
     [Fact]
-    public void Create_Should_CreatePrivateRoom_WhenPasswordHashGiven()
+    public void Create_Should_BePrivate_WhenPasswordHashIsSet()
     {
-        var room = Room.Create("Team", "100000:salt:hash", "abc123", Now);
+        Room room = CreateRoom(UserId.New(), passwordHash: "hash");
 
         Assert.True(room.IsPrivate);
     }
 
+    [Fact]
+    public void Create_Should_BePublic_WhenPasswordHashIsNull()
+    {
+        Room room = CreateRoom(UserId.New());
+
+        Assert.False(room.IsPrivate);
+    }
+
+    [Fact]
+    public void AddMember_Should_AddMemberRole_WhenUserIsNotAMember()
+    {
+        Room room = CreateRoom(UserId.New());
+        var userId = UserId.New();
+
+        Result<Member> result = room.AddMember(userId, Now);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(Role.Member, result.Value.Role);
+        Assert.True(room.IsMember(userId));
+        Assert.Equal(2, room.Members.Count);
+    }
+
+    [Fact]
+    public void AddMember_Should_ReturnMemberAlreadyExists_WhenUserIsAMember()
+    {
+        var creatorId = UserId.New();
+        Room room = CreateRoom(creatorId);
+
+        Result<Member> result = room.AddMember(creatorId, Now);
+
+        Assert.Equal(RoomErrors.MemberAlreadyExists, result.Error);
+        Assert.Single(room.Members);
+    }
+
+    [Fact]
+    public void RemoveMember_Should_RemoveMember_WhenUserIsAMember()
+    {
+        Room room = CreateRoom(UserId.New());
+        var userId = UserId.New();
+        room.AddMember(userId, Now);
+
+        Result result = room.RemoveMember(userId);
+
+        Assert.True(result.IsSuccess);
+        Assert.False(room.IsMember(userId));
+    }
+
+    [Fact]
+    public void RemoveMember_Should_ReturnNotMember_WhenUserIsNotAMember()
+    {
+        Room room = CreateRoom(UserId.New());
+
+        Result result = room.RemoveMember(UserId.New());
+
+        Assert.Equal(RoomErrors.NotMember, result.Error);
+        Assert.Single(room.Members);
+    }
+
     [Theory]
-    [InlineData("", "abc123")]
-    [InlineData("  ", "abc123")]
-    [InlineData("General", "")]
-    public void Create_Should_Throw_WhenNameOrInviteCodeMissing(string name, string inviteCode)
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void RoomNameCreate_Should_ReturnInvalid_WhenNameIsBlank(string? name)
     {
-        Assert.Throws<ArgumentException>(() => Room.Create(name, null, inviteCode, Now));
+        Result<RoomName> result = RoomName.Create(name);
+
+        Assert.Equal(RoomName.Invalid, result.Error);
     }
 
     [Fact]
-    public void AddMember_Should_AddMemberWithRole()
+    public void RoomNameCreate_Should_ReturnInvalid_WhenNameIsTooLong()
     {
-        var room = Room.Create("General", null, "abc123", Now);
+        Result<RoomName> result = RoomName.Create(new string('a', RoomName.MaxLength + 1));
 
-        var member = room.AddMember(userId: 5, Role.Admin, Now);
-
-        Assert.True(room.IsMember(5));
-        Assert.Equal(Role.Admin, member.Role);
-        Assert.Equal(Now, member.JoinedOn);
+        Assert.Equal(RoomName.Invalid, result.Error);
     }
 
     [Fact]
-    public void AddMember_Should_Throw_WhenAlreadyMember()
+    public void RoomNameCreate_Should_Trim_WhenNameHasSurroundingSpaces()
     {
-        var room = Room.Create("General", null, "abc123", Now);
-        room.AddMember(5, Role.Member, Now);
+        Result<RoomName> result = RoomName.Create("  General  ");
 
-        Assert.Throws<InvalidOperationException>(() => room.AddMember(5, Role.Member, Now));
-    }
-
-    [Fact]
-    public void RemoveMember_Should_RemoveOnlyThatMember()
-    {
-        var room = Room.Create("General", null, "abc123", Now);
-        room.AddMember(5, Role.Admin, Now);
-        room.AddMember(6, Role.Member, Now);
-
-        room.RemoveMember(6);
-
-        Assert.True(room.IsMember(5));
-        Assert.False(room.IsMember(6));
-    }
-
-    [Fact]
-    public void RemoveMember_Should_Throw_WhenNotMember()
-    {
-        var room = Room.Create("General", null, "abc123", Now);
-
-        Assert.Throws<InvalidOperationException>(() => room.RemoveMember(6));
+        Assert.Equal("General", result.Value.Value);
     }
 }

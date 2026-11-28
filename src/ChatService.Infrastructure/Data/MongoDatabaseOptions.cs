@@ -1,8 +1,9 @@
 ﻿namespace ChatService.Infrastructure.Data;
 
-public class MongoDatabaseOptions
+public sealed class MongoDatabaseOptions
 {
+    public const string SectionName = "MongoDatabaseOptions";
+
     public string ConnectionString { get; set; } = string.Empty;
     public string DatabaseName { get; set; } = string.Empty;
-    public string CollectionName { get; set; } = string.Empty;
 }

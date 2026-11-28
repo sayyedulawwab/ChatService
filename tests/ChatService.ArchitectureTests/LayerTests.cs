@@ -35,7 +35,19 @@ public class LayerTests
     [InlineData("Microsoft.EntityFrameworkCore")]
     public void Domain_Should_NotReferencePersistenceLibraries(string libraryPrefix)
     {
-        var references = Domain.GetReferencedAssemblies().Select(reference => reference.Name ?? string.Empty);
+        IEnumerable<string> references = Domain.GetReferencedAssemblies().Select(reference => reference.Name ?? string.Empty);
+
+        Assert.DoesNotContain(references, name => name.StartsWith(libraryPrefix, StringComparison.Ordinal));
+    }
+
+    // Application uses EF Core's DbSet and LINQ through IApplicationDbContext, but the database driver,
+    // provider SQL and MongoDB stay in Infrastructure.
+    [Theory]
+    [InlineData("Npgsql")]
+    [InlineData("MongoDB")]
+    public void Application_Should_NotReferenceDatabaseDrivers(string libraryPrefix)
+    {
+        IEnumerable<string> references = Application.GetReferencedAssemblies().Select(reference => reference.Name ?? string.Empty);
 
         Assert.DoesNotContain(references, name => name.StartsWith(libraryPrefix, StringComparison.Ordinal));
     }
@@ -60,6 +72,14 @@ public class LayerTests
     public void Controllers_Should_NotDependOnInfrastructure()
     {
         Types().That().HaveFullNameStartingWith("ChatService.API.Controllers.")
+            .Should().NotDependOnAny(Types().That().ResideInAssembly(Infrastructure))
+            .Check(Architecture);
+    }
+
+    [Fact]
+    public void Hubs_Should_NotDependOnInfrastructure()
+    {
+        Types().That().HaveFullNameStartingWith("ChatService.API.Hubs.")
             .Should().NotDependOnAny(Types().That().ResideInAssembly(Infrastructure))
             .Check(Architecture);
     }

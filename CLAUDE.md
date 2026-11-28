@@ -1,63 +1,109 @@
-# CLAUDE.md
+# ChatService — Codebase & Conventions Guide
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Real-time chat backend: REST API plus a SignalR hub. This file and the per-project `CLAUDE.md` files are the source of truth for architecture, naming and testing conventions.
+
+**New code must match existing patterns exactly. Do not introduce new abstractions or libraries.** In particular:
+
+- **No MediatR.** CQRS dispatch uses the custom `ICommandHandler` / `IQueryHandler` interfaces plus Scrutor decorators.
+- **No AutoMapper or mapper classes, no generic CRUD repositories, no `IUnitOfWork`.** Handlers use `IApplicationDbContext`; every endpoint has its own command or query and handler.
+
+| Guide | Covers |
+|---|---|
+| [src/ChatService.Domain/CLAUDE.md](src/ChatService.Domain/CLAUDE.md) | Entities, value objects, strongly typed ids, errors |
+| [src/ChatService.Application/CLAUDE.md](src/ChatService.Application/CLAUDE.md) | Commands and queries, handlers, validators, responses, auth use cases |
+| [src/ChatService.Infrastructure/CLAUDE.md](src/ChatService.Infrastructure/CLAUDE.md) | EF Core, MongoDB mapping, migrations, auth, DI |
+| [src/ChatService.API/CLAUDE.md](src/ChatService.API/CLAUDE.md) | Controllers, ProblemDetails, versioning, the refresh cookie, the hub, OpenAPI |
+| [tests/ChatService.IntegrationTests/CLAUDE.md](tests/ChatService.IntegrationTests/CLAUDE.md) | HTTP and hub tests (Testcontainers + Respawn) |
 
 ## Commands
 
-Solution `ChatService.slnx`: four projects under `src/`, tests under `tests/`. Package versions are central in `Directory.Packages.props`; project files have versionless `PackageReference`s. `Directory.Build.props` sets `net10.0`, nullable, `AnalysisMode=All` and `TreatWarningsAsErrors`, and SonarAnalyzer is a global package, so the build must finish with 0 warnings. Style rules come from `.editorconfig` (most at `:error`); rules switched off for one folder are at its end, each with a reason.
-
 ```bash
-dotnet build ChatService.slnx                    # 0 warnings required
-dotnet test --project tests/ChatService.Domain.UnitTests
-dotnet test --project tests/ChatService.Application.UnitTests   # validators (internal, via InternalsVisibleTo)
-dotnet test --project tests/ChatService.ArchitectureTests
+dotnet build ChatService.slnx                    # must finish with 0 warnings: warnings are errors
 
-cp .env.example .env && docker compose up -d     # PostgreSQL :5433, MongoDB :27017, Redis :6380
-dotnet run --project src/ChatService.API         # http://localhost:5223, Swagger at /swagger
+dotnet test --project tests/ChatService.Domain.UnitTests
+dotnet test --project tests/ChatService.Application.UnitTests   # validators
+dotnet test --project tests/ChatService.ArchitectureTests
+dotnet test --project tests/ChatService.IntegrationTests        # Docker must be running
+
+cp .env.example .env && docker compose up -d     # PostgreSQL :5433, MongoDB :27017
+dotnet user-secrets set "Jwt:SecretKey" "$(openssl rand -base64 48)" --project src/ChatService.API
+dotnet run --project src/ChatService.API         # http://localhost:5223, Swagger UI at /swagger
 
 # EF Core migrations (PostgreSQL only; Mongo has no migrations). dotnet-ef is pinned in dotnet-tools.json.
 dotnet tool restore
 dotnet ef migrations add <Name> --project src/ChatService.Infrastructure --startup-project src/ChatService.API
 ```
 
-In the Development environment, pending EF migrations are applied automatically at startup (`ApplyMigrations()` in [Program.cs](src/ChatService.API/Program.cs)). Connection strings and the `Jwt` section (issuer, audience, secret key) live in [appsettings.Development.json](src/ChatService.API/appsettings.Development.json) and match `compose.yml`; any other environment supplies them as environment variables (`ConnectionStrings__Database`, `ConnectionStrings__Redis`, `MongoDatabaseOptions__ConnectionString`, `Jwt__SecretKey`). CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds in Release and runs the three test projects.
+- In Development, startup runs `PrepareDevelopmentDatabaseAsync()`: it migrates, then seeds sample accounts and rooms only if `users` is empty (`DataSeeder`, password `test1234`).
+- **`Jwt:SecretKey` is in no committed file**, and the host refuses to start without one of at least 32 bytes. Use user-secrets locally, `Jwt__SecretKey` elsewhere.
+- Every build regenerates `src/ChatService.API/ChatService.API.json` (OpenAPI). ChatClient generates its types from it; commit it with API changes.
+- CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds in Release and runs all four test projects.
+
+## Stack and build
+
+- .NET 10 (`net10.0` in `Directory.Build.props`), ASP.NET Core controllers, SignalR
+- PostgreSQL 18 through EF Core 10 (snake_case); MongoDB 9 through the official driver
+- Central package versions in `Directory.Packages.props` (exact pins); `AnalysisMode=All`, `TreatWarningsAsErrors`, SonarAnalyzer, `.editorconfig` mostly at `:error`. Folder-specific rule exceptions are at the end of `.editorconfig`, each with a reason.
 
 ## Architecture
 
-Clean Architecture with CQRS. Project references run API → Application → Domain, API → Infrastructure, Infrastructure → Application. Domain references no packages: MongoDB mapping is done with `BsonClassMap` in `MongoDbContext`, not attributes. `tests/ChatService.ArchitectureTests` enforces the rest (controllers don't use Infrastructure; Domain doesn't reference MongoDB or EF Core).
+```
+API → Application → Domain
+API → Infrastructure                     (DI wiring, dev migrate and seed)
+Infrastructure → Application → Domain    (implements the Application ports)
+```
 
-- `ChatService.Domain`: entities, repository interfaces, the `Result`/`Error` types, and per-aggregate `*Errors` classes.
-- `ChatService.Application`: commands and queries (no MediatR), one folder per use case (e.g. `Rooms/JoinRoom/`). `Abstractions/` holds interfaces Infrastructure implements. `AddApplication()` is in its `DependencyInjection.cs`.
-- `ChatService.Infrastructure`: EF Core (PostgreSQL), MongoDB, Redis, JWT, password hashing, `Migrations/`. `AddInfrastructure(configuration)` is in its `DependencyInjection.cs`.
-- `ChatService.API`: controllers, the hub, error mapping, `Program.cs` (also `AddSignalR`, CORS, Swagger).
+- **Domain** references nothing: no EF, no MongoDB, no attributes.
+- **Application** defines the ports: `IApplicationDbContext` (EF `DbSet`s for `User`, `RefreshToken`, `Room`), `IConversationRepository` and `IMessageRepository` (MongoDB), `IUserQueryRepository` (provider SQL), `IAuthService`, `IJwtService`. Time comes from .NET's `TimeProvider`. It references EF Core for `DbSet` and LINQ, but not Npgsql or MongoDB (architecture tests check both).
+- **Infrastructure** implements them. **API** maps HTTP and hub calls to commands and queries.
 
-### Three data stores, split by entity
+### Two data stores, split by entity
 
 | Store | Entities | Access |
 |---|---|---|
-| PostgreSQL (EF Core, `EfDbContext`, snake_case names) | `User`, `Room`, `Member` | Repositories plus `IUnitOfWork` (which is `EfDbContext`). Mapping is in `Infrastructure/EntityConfigurations/`. |
-| MongoDB (`MongoDbContext`, singleton) | `Conversation`, `Message` | Repositories write directly, with no unit of work. Class maps are registered in the `MongoDbContext` static constructor; indexes are created in its constructor. |
-| Redis (`ICacheRepository` over `IDistributedCache`) | nothing at the moment | Registered and required at startup, but no feature uses it since the room message list was dropped. |
+| PostgreSQL (`ApplicationDbContext`) | `User`, `RefreshToken`, `Room` → `Member` | Handlers use `IApplicationDbContext` directly |
+| MongoDB (`MongoDbContext`, singleton) | `Conversation`, `Message` | `IConversationRepository`, `IMessageRepository`; every write is stored at once (no unit of work) |
 
-SQL entities use `long` ids. Mongo entities use string ObjectIds. A group `Conversation` links to a room through `RoomId` and must have an empty `Participants` list. A direct conversation has a null `RoomId` and exactly two different participants, stored sorted so the pair identifies it (`GetDirect` matches the exact array). `Conversation.Create` enforces both rules by throwing `ArgumentException`; use `CreateForRoom`/`CreateDirect`. A room is private when `PasswordHash` is non-null, and every room has a unique `InviteCode`; joining by invite skips the password.
+`CreateRoom` saves the room to PostgreSQL, then inserts its conversation into Mongo (`TryAddRoomConversationAsync`; the partial unique index `ux_room_conversation` makes it idempotent, and a Mongo failure is logged, not returned). The two writes are not atomic: if the Mongo insert fails, the first `SendRoomMessage` creates the conversation. A direct conversation is created on the first `SendDirectMessage`; `Conversation.DirectKey` (`"{low id}:{high id}"`) has the partial unique index `ux_direct_conversation`, so two first messages at once share one conversation.
 
-`CreateRoom` saves the room to PostgreSQL, then inserts its conversation into Mongo with `TryAddRoomConversation` (the partial unique index `ux_room_conversation` makes it idempotent; a Mongo failure is logged, not returned). The two writes are not atomic: if the Mongo insert fails, `SendRoomMessage` creates the conversation on the first message. A direct conversation is created on the first `SendDirectMessage` through `AddDirectConversationIfMissing`; `Conversation.DirectKey` ("{low}:{high}") has the partial unique index `ux_direct_conversation`, so two first messages at once share one conversation. `Member` rows cascade-delete with their room, which is what makes `Room.RemoveMember` (leave) delete the row.
+`ApplicationDbContext.SaveChangesAsync` turns `DbUpdateConcurrencyException` into `ConcurrencyException` and PostgreSQL unique violations into `UniqueConstraintException`. Handlers that can lose a race (register, join, invite join, leave) catch them and return the matching `Result`; anything else becomes a 409 or 500 ProblemDetails in `ExceptionHandler`.
 
-`EfDbContext.SaveChangesAsync` turns `DbUpdateConcurrencyException` and PostgreSQL unique violations into the Application `ConcurrencyException`; handlers that can lose a race (join, invite join, leave) catch it and return the matching `Result`.
+## Request lifecycle
 
-### Request flow and conventions
+1. A controller action (or a hub method) builds a command or query from the route, body and the user id from the token, and calls the handler injected as an action parameter (the hub resolves it from `IServiceProvider`).
+2. Decorators run **`LoggingHandlers` (outer) → `ValidatingHandlers` → handler**, for commands and queries alike. A validator failure returns a 400 `ValidationError` without calling the handler.
+3. The handler loads aggregates, builds value objects, changes state only through domain methods, saves once and returns `Result<T>`.
+4. A failure becomes `result.Error.ToActionResult()` (ProblemDetails) in a controller, or a `HubException` with `error.ToHubMessage()` in the hub.
 
-- Commands implement `ICommand`/`ICommand<T>` and queries implement `IQuery<T>`. Handlers return `Result`/`Result<T>`, and handlers are `internal sealed`.
-- Handlers are registered by a Scrutor assembly scan in `AddApplication`, so a new handler is picked up automatically. There is no dispatcher: controllers inject the handler into the action method (e.g. `ICommandHandler<CreateRoomCommand, RoomSummaryResponse> handler`, inferred as `[FromServices]`), and `ChatHub` resolves handlers from its scoped `IServiceProvider`.
-- When `result.IsFailure`, a controller returns `result.Error.ToActionResult()` ([ErrorMappingExtensions.cs](src/ChatService.API/Extensions/ErrorMappingExtensions.cs)), which maps the `HttpResponseStatusCodes` value carried on the `Error` to an HTTP result. To add a new failure mode, define it in the aggregate's `*Errors` class with `Error.NotFound/BadRequest/Unauthorized/Forbidden/Conflict(...)`. In the hub, a failed `Result` becomes a `HubException` with `error.ToHubMessage()`.
-- Cross-cutting behavior is applied with Scrutor `TryDecorate` (`Application/Abstractions/Decorators/`). `LoggingDecorator` wraps commands and queries and is the outermost layer. `ValidationDecorator` wraps **commands only**: it runs every FluentValidation `IValidator<TCommand>` and, on failure, returns `Result.Failure` with a `ValidationError`, which `ToActionResult()` turns into a 400. Validators (internal ones included) are auto-registered from the Application assembly; they exist for `RegisterUser`, `CreateRoom`, `JoinRoom`, `JoinRoomByInvite`, `SendRoomMessage` and `SendDirectMessage`, with tests in `tests/ChatService.Application.UnitTests`. Queries are not validated: paging values are clamped in `MessagePaging` (page above `MaxPage` returns an empty page). Each `TryDecorate` call wraps the previous one, so the last one registered runs first.
-- Controllers read the current user id with `User.GetUserId()` ([ClaimsPrincipalExtensions.cs](src/ChatService.API/Extensions/ClaimsPrincipalExtensions.cs)), from the `ClaimTypes.NameIdentifier` claim.
-- Membership is checked in the Application layer (`SendRoomMessage`, `GetRoomMessages`, `CheckMembership`), so REST and the hub enforce the same rule.
+Membership is checked in Application (`RoomAccess`, `SendRoomMessage`), so REST and the hub enforce the same rule.
 
-### SignalR hub (`/chat`)
+## Naming
 
-[ChatHub.cs](src/ChatService.API/Hubs/ChatHub.cs) is a typed `Hub<IChatClient>` with `[Authorize]`. `JwtBearerOptionsSetup` reads the token from the `access_token` query parameter, only on the `/chat` path, and the user id comes from the token (`Context.User.GetUserId()`); no hub method takes a sender id. Groups are named by `RoomGroups.For(roomId)` (`room-{id}`). `OnConnectedAsync` adds the connection to every room group the user belongs to and records it in `PresenceTracker` (singleton, in memory, single instance only), which raises `UserOnline`/`UserOffline` on a user's first and last connection. `RoomsController` uses `IHubContext<ChatHub, IChatClient>` and the tracker to subscribe or unsubscribe all of a user's connections on REST join/create/leave, and to send `UserJoinedRoom`/`UserLeftRoom`. Methods and events are listed in the README.
+| Artifact | Pattern | Example |
+|---|---|---|
+| Commands / queries | `{Verb}{Entity}Command`, `Get…Query`, `Search…Query` | `JoinRoomCommand`, `GetRoomMessagesQuery` |
+| Handlers / validators | `{Request}Handler`, `{Request}Validator` | `JoinRoomCommandHandler` |
+| Feature folder | `Application/{Module}/{Operation}/` | `Application/Rooms/JoinRoom/` |
+| Responses | `{Entity}Response` (`public sealed class`) | `RoomSummaryResponse` |
+| Request DTOs | `{Verb}{Entity}Request` (`record`) next to the controller | `CreateRoomRequest` |
+| Controllers | `{Resource}Controller` in `API/Controllers/{Resource}/` | `RoomsController` |
+| Ids | `{Entity}Id(Guid Value)` | `RoomId` |
+| Errors | `{Entity}Errors`, codes `"{Entity}.{Reason}"` | `RoomErrors.NotMember` |
+| Tables / columns | snake_case (automatic) | `refresh_tokens.revoked_on_utc` |
+| Timestamps | `CreatedOnUtc`, `UpdatedOnUtc`, `JoinedOnUtc` (`DateTime`, UTC) | |
 
-JWT validation (lifetime included) comes from the `Jwt` config section (`JwtOptionsSetup`) and is shared by REST and the hub.
+## Code style (enforced at build)
 
-CORS policy `ChatClient` allows only `http://localhost:5173`, the frontend dev server, with credentials enabled. It runs before authentication in the pipeline.
+- File-scoped namespaces; `using` directives outside the namespace, `System.*` first; always braces.
+- Explicit types; `var` only when the type is apparent from the right-hand side (`new X(...)`, `X.Create(...)`, `UserId.New()`).
+- Primary constructors for DI in handlers, repositories, services, controllers and the hub.
+- Handlers, repositories and EF configurations are `internal sealed`. Entities are `public sealed`. Validators are `public class`. Responses are `public sealed class` with `required` reference properties.
+- Structured logging only (source-generated `[LoggerMessage]` or templates), never interpolation in log calls.
+- Expected business failures return `Result.Failure`; throw only for bugs and infrastructure failures.
+
+## Known quirks
+
+- Presence (`PresenceTracker`) is in memory: correct for one instance only.
+- Emails are trimmed and stored lowercase, so the unique index catches case-only duplicates.
+- Login reports a missing user and a wrong password with the same `UserErrors.InvalidCredentials` (401). Keep it that way. There is no password-change endpoint; when one is added it must revoke all of the user's refresh tokens.
+- A room whose last member or admin leaves is kept, with no owner.

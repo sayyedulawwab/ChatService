@@ -1,60 +1,49 @@
+using ChatService.Application.Abstractions.Data;
 using ChatService.Application.Abstractions.Messaging;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Conversations;
 using ChatService.Domain.Users;
+using Microsoft.EntityFrameworkCore;
 
 namespace ChatService.Application.Conversations.GetDirectConversations;
 
-internal sealed class GetDirectConversationsQueryHandler : IQueryHandler<GetDirectConversationsQuery, List<DirectConversationResponse>>
+internal sealed class GetDirectConversationsQueryHandler(
+    IApplicationDbContext dbContext,
+    IConversationRepository conversationRepository,
+    IMessageRepository messageRepository)
+    : IQueryHandler<GetDirectConversationsQuery, IReadOnlyList<DirectConversationResponse>>
 {
-    private readonly IConversationRepository _conversationRepository;
-    private readonly IMessageRepository _messageRepository;
-    private readonly IUserRepository _userRepository;
-
-    public GetDirectConversationsQueryHandler(
-        IConversationRepository conversationRepository,
-        IMessageRepository messageRepository,
-        IUserRepository userRepository)
+    public async Task<Result<IReadOnlyList<DirectConversationResponse>>> HandleAsync(GetDirectConversationsQuery request, CancellationToken cancellationToken)
     {
-        _conversationRepository = conversationRepository;
-        _messageRepository = messageRepository;
-        _userRepository = userRepository;
-    }
+        var userId = new UserId(request.UserId);
 
-    public async Task<Result<List<DirectConversationResponse>>> Handle(GetDirectConversationsQuery request, CancellationToken cancellationToken)
-    {
-        var conversations = await _conversationRepository.GetDirectForUser(request.userId);
+        IReadOnlyList<Conversation> conversations = await conversationRepository.GetDirectForUserAsync(userId, cancellationToken);
 
-        var otherUserIds = conversations
-            .Select(conversation => conversation.OtherParticipant(request.userId))
-            .Distinct()
-            .ToList();
+        List<UserId> otherUserIds = [.. conversations.Select(conversation => conversation.OtherParticipant(userId)).Distinct()];
 
-        var namesById = (await _userRepository.GetByIds(otherUserIds))
-            .ToDictionary(user => user.Id, user => user.Name);
+        Dictionary<Guid, string> namesById = await dbContext.Users
+            .AsNoTracking()
+            .Where(user => otherUserIds.Contains(user.Id))
+            .ToDictionaryAsync(user => user.Id.Value, user => user.Name.Value, cancellationToken);
 
         // One query per conversation for its last message; fine at this scale, and a
         // denormalized last-message field on the conversation would remove it.
-        var lastMessages = await Task.WhenAll(
-            conversations.Select(conversation => _messageRepository.GetLastAsync(conversation.Id)));
+        List<DirectConversationResponse> response = [];
 
-        var response = conversations
-            .Select((conversation, index) =>
+        foreach (Conversation conversation in conversations)
+        {
+            UserId otherUserId = conversation.OtherParticipant(userId);
+            Message? lastMessage = await messageRepository.GetLastAsync(conversation.Id, cancellationToken);
+
+            response.Add(new DirectConversationResponse
             {
-                var otherUserId = conversation.OtherParticipant(request.userId);
-                var lastMessage = lastMessages[index];
-
-                return new DirectConversationResponse
-                {
-                    ConversationId = conversation.Id,
-                    UserId = otherUserId,
-                    UserName = namesById.GetValueOrDefault(otherUserId, "Unknown user"),
-                    LastMessage = lastMessage is null ? null : MessagePaging.ToResponse(lastMessage, roomId: null),
-                    UpdatedOn = conversation.UpdatedOn
-                };
-            })
-            .OrderByDescending(conversation => conversation.UpdatedOn)
-            .ToList();
+                ConversationId = conversation.Id.Value,
+                UserId = otherUserId.Value,
+                UserName = namesById.GetValueOrDefault(otherUserId.Value, "Unknown user"),
+                LastMessage = lastMessage is null ? null : MessagePaging.ToResponse(lastMessage, conversation),
+                UpdatedOnUtc = conversation.UpdatedOnUtc
+            });
+        }
 
         return response;
     }

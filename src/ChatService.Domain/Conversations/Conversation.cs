@@ -1,74 +1,74 @@
-﻿namespace ChatService.Domain.Conversations;
+﻿using System.Globalization;
+using ChatService.Domain.Abstractions;
+using ChatService.Domain.Rooms;
+using ChatService.Domain.Users;
 
-public class Conversation
+namespace ChatService.Domain.Conversations;
+
+/// <summary>
+/// The message stream of a room (<see cref="RoomId"/> set, no participants) or of two users
+/// (no room, exactly two different participants, stored sorted so the pair identifies it).
+/// </summary>
+public sealed class Conversation : Entity<ConversationId>
 {
-    private Conversation(long? roomId, List<long> participants, bool isGroup, DateTime createdOn)
+    private Conversation(ConversationId id, RoomId? roomId, List<UserId> participants, DateTime createdOnUtc) : base(id)
     {
         RoomId = roomId;
         Participants = participants;
-        IsGroup = isGroup;
-        DirectKey = isGroup ? null : DirectKeyFor(participants[0], participants[1]);
-        CreatedOn = createdOn;
-        UpdatedOn = createdOn;
+        IsGroup = roomId is not null;
+        DirectKey = IsGroup ? null : DirectKeyFor(participants[0], participants[1]);
+        CreatedOnUtc = createdOnUtc;
+        UpdatedOnUtc = createdOnUtc;
     }
 
-
-    public string Id { get; private set; } = string.Empty;
-    public long? RoomId { get; private set; } // null for private conversation
-    public List<long> Participants { get; private set; } // empty for room conversation. userid for user to user chat
+    public RoomId? RoomId { get; private set; }
+    public List<UserId> Participants { get; private set; }
     public bool IsGroup { get; private set; }
-    /// <summary>"{lowerId}:{higherId}" for a direct conversation, null for a room. A unique index on it keeps one conversation per pair.</summary>
+
+    /// <summary>"{lower id}:{higher id}" for a direct conversation, null for a room. A unique index on it keeps one conversation per pair.</summary>
     public string? DirectKey { get; private set; }
-    public DateTime CreatedOn { get; private set; }
-    public DateTime UpdatedOn { get; private set; }
 
-    public static Conversation Create(long? roomId, List<long> participants, bool isGroup, DateTime createdOn)
+    public DateTime CreatedOnUtc { get; private set; }
+    public DateTime UpdatedOnUtc { get; private set; }
+
+    public static Conversation CreateForRoom(RoomId roomId, DateTime createdOnUtc)
     {
-        if (isGroup)
-        {
-            if (roomId == null || participants.Count != 0)
-            {
-                throw new ArgumentException(ConversationErrors.InvalidGroupConversation.description);
-            }
-        }
-        else
-        {
-            if (roomId != null || participants.Count != 2 || participants[0] == participants[1])
-            {
-                throw new ArgumentException(ConversationErrors.InvalidDirectConversation.description);
-            }
-
-            // Sorted, so the pair of users identifies the conversation whichever of them starts it.
-            participants = [.. participants.Order()];
-        }
-
-        var conversation = new Conversation(roomId, participants, isGroup, createdOn);
-
-        return conversation;
+        return new Conversation(ConversationId.New(), roomId, [], createdOnUtc);
     }
 
-    public static Conversation CreateForRoom(long roomId, DateTime createdOn) =>
-        Create(roomId, [], isGroup: true, createdOn);
-
-    public static Conversation CreateDirect(long firstUserId, long secondUserId, DateTime createdOn) =>
-        Create(null, [firstUserId, secondUserId], isGroup: false, createdOn);
-
-    public static string DirectKeyFor(long firstUserId, long secondUserId) =>
-        string.Create(
-            System.Globalization.CultureInfo.InvariantCulture,
-            $"{Math.Min(firstUserId, secondUserId)}:{Math.Max(firstUserId, secondUserId)}");
-
-    public bool HasParticipant(long userId) => Participants.Contains(userId);
-
-    public long OtherParticipant(long userId) => IsGroup || !HasParticipant(userId)
-        ? throw new InvalidOperationException("Only a participant of a direct conversation has another participant.")
-        : Participants.Find(participant => participant != userId);
-
-    public void MarkActivity(DateTime occurredOn)
+    public static Result<Conversation> CreateDirect(UserId firstUserId, UserId secondUserId, DateTime createdOnUtc)
     {
-        if (occurredOn > UpdatedOn)
+        if (firstUserId == secondUserId)
         {
-            UpdatedOn = occurredOn;
+            return Result.Failure<Conversation>(ConversationErrors.CannotMessageYourself);
+        }
+
+        // Sorted, so the pair of users identifies the conversation whichever of them starts it.
+        List<UserId> participants = [.. new[] { firstUserId, secondUserId }.OrderBy(userId => userId.Value)];
+
+        return new Conversation(ConversationId.New(), roomId: null, participants, createdOnUtc);
+    }
+
+    public static string DirectKeyFor(UserId firstUserId, UserId secondUserId)
+    {
+        (UserId low, UserId high) = firstUserId.Value.CompareTo(secondUserId.Value) <= 0
+            ? (firstUserId, secondUserId)
+            : (secondUserId, firstUserId);
+
+        return string.Create(CultureInfo.InvariantCulture, $"{low.Value}:{high.Value}");
+    }
+
+    public bool HasParticipant(UserId userId) => Participants.Contains(userId);
+
+    public UserId OtherParticipant(UserId userId) => IsGroup || !HasParticipant(userId)
+        ? throw new InvalidOperationException("Only a participant of a direct conversation has another participant.")
+        : Participants.Find(participant => participant != userId)!;
+
+    public void MarkActivity(DateTime occurredOnUtc)
+    {
+        if (occurredOnUtc > UpdatedOnUtc)
+        {
+            UpdatedOnUtc = occurredOnUtc;
         }
     }
 }
