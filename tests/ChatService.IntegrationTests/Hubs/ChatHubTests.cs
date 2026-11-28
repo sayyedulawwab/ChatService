@@ -21,8 +21,8 @@ public sealed class ChatHubTests(IntegrationTestFactory factory)
         Guid roomId = await RoomData.CreateAsync(owner);
         await member.Client.PostAsync($"/api/v1/rooms/{roomId}/join", content: null, TestContext.Current.CancellationToken);
 
-        await using HubConnection sender = factory.CreateHubConnection(owner.AccessToken);
-        await using HubConnection receiver = factory.CreateHubConnection(member.AccessToken);
+        await using HubConnection sender = factory.CreateHubConnection(owner);
+        await using HubConnection receiver = factory.CreateHubConnection(member);
         var received = new TaskCompletionSource<MessageResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         receiver.On<MessageResponse>("ReceiveMessage", message => received.TrySetResult(message));
         await sender.StartAsync(TestContext.Current.CancellationToken);
@@ -52,7 +52,7 @@ public sealed class ChatHubTests(IntegrationTestFactory factory)
         TestUser outsider = await factory.CreateUserAsync("John");
         Guid roomId = await RoomData.CreateAsync(owner);
 
-        await using HubConnection connection = factory.CreateHubConnection(outsider.AccessToken);
+        await using HubConnection connection = factory.CreateHubConnection(outsider);
         await connection.StartAsync(TestContext.Current.CancellationToken);
 
         // Act
@@ -90,8 +90,8 @@ public sealed class ChatHubTests(IntegrationTestFactory factory)
         TestUser sender = await factory.CreateUserAsync("Jane");
         TestUser recipient = await factory.CreateUserAsync("John");
 
-        await using HubConnection senderConnection = factory.CreateHubConnection(sender.AccessToken);
-        await using HubConnection recipientConnection = factory.CreateHubConnection(recipient.AccessToken);
+        await using HubConnection senderConnection = factory.CreateHubConnection(sender);
+        await using HubConnection recipientConnection = factory.CreateHubConnection(recipient);
         var received = new TaskCompletionSource<MessageResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         recipientConnection.On<MessageResponse, Guid>("ReceiveDirectMessage", (message, _) => received.TrySetResult(message));
         await senderConnection.StartAsync(TestContext.Current.CancellationToken);
@@ -119,8 +119,8 @@ public sealed class ChatHubTests(IntegrationTestFactory factory)
         TestUser jane = await factory.CreateUserAsync("Jane");
         TestUser john = await factory.CreateUserAsync("John");
 
-        await using HubConnection janeConnection = factory.CreateHubConnection(jane.AccessToken);
-        await using HubConnection johnConnection = factory.CreateHubConnection(john.AccessToken);
+        await using HubConnection janeConnection = factory.CreateHubConnection(jane);
+        await using HubConnection johnConnection = factory.CreateHubConnection(john);
         await janeConnection.StartAsync(TestContext.Current.CancellationToken);
         await johnConnection.StartAsync(TestContext.Current.CancellationToken);
 

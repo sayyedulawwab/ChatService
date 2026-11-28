@@ -1,4 +1,4 @@
 namespace ChatService.IntegrationTests.Infrastructure;
 
-/// <summary>A registered, signed-in user. <see cref="Client"/> sends the access token and keeps the refresh-token cookie.</summary>
-public sealed record TestUser(Guid Id, string Name, string Email, string AccessToken, HttpClient Client);
+/// <summary>A registered user. <see cref="Client"/> signs in through the test scheme; auth tests use real cookies instead.</summary>
+public sealed record TestUser(Guid Id, string Name, string Email, HttpClient Client);

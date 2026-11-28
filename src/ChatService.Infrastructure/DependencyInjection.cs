@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace ChatService.Infrastructure;
 
@@ -44,6 +45,8 @@ public static class DependencyInjection
         // PostgreSQL: users, refresh tokens, rooms and members.
         services.AddDbContext<ApplicationDbContext>(options => options.UseNpgsql(GetConnectionString()).UseSnakeCaseNamingConvention());
         services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
+        // Hand-written SQL goes through Dapper on this pooled data source (UserQueryRepository).
+        services.AddSingleton(_ => NpgsqlDataSource.Create(GetConnectionString()));
         services.AddScoped<IUserQueryRepository, UserQueryRepository>();
 
         // MongoDB: conversations and messages. One client for the app's lifetime; it owns the connection pool.

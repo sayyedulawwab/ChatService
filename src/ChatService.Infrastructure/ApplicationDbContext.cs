@@ -3,7 +3,6 @@ using ChatService.Application.Exceptions;
 using ChatService.Domain.Rooms;
 using ChatService.Domain.Users;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace ChatService.Infrastructure;
@@ -20,25 +19,6 @@ public sealed class ApplicationDbContext(DbContextOptions options)
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(ApplicationDbContext).Assembly);
 
         base.OnModelCreating(modelBuilder);
-    }
-
-    public async Task<TResult> ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(operation);
-
-        if (Database.CurrentTransaction is not null)
-        {
-            return await operation(cancellationToken);
-        }
-
-        // Disposing without a commit rolls back, so an exception from the operation undoes all of it.
-        await using IDbContextTransaction transaction = await Database.BeginTransactionAsync(cancellationToken);
-
-        TResult result = await operation(cancellationToken);
-
-        await transaction.CommitAsync(cancellationToken);
-
-        return result;
     }
 
     /// <summary>

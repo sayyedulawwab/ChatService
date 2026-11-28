@@ -3,42 +3,41 @@ using System.Net.Http.Json;
 using ChatService.API.Controllers.Auth;
 using ChatService.Application.Users;
 using ChatService.Domain.Users;
+using ChatService.Infrastructure.Auth;
 using ChatService.IntegrationTests.Infrastructure;
+using Microsoft.Net.Http.Headers;
 
 namespace ChatService.IntegrationTests.Auth;
 
 public sealed class LoginTests(IntegrationTestFactory factory)
 {
     [Fact]
-    public async Task Login_ShouldReturnAccessTokenAndSetRefreshCookieOnly_WhenCredentialsAreValid()
+    public async Task Login_ShouldSetBothTokensAsHttpOnlyCookiesWithNoBody_WhenCredentialsAreValid()
     {
         // Arrange
         await factory.ResetDatabasesAsync();
         TestUser user = await factory.CreateUserAsync("Jane");
-        using HttpClient client = factory.CreateClient();
 
         // Act
-        HttpResponseMessage response = await client.PostAsJsonAsync(
-            "/api/v1/auth/login",
-            new LoginUserRequest(user.Email, IntegrationTestFactory.Password),
-            TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await factory.LoginAsync(user);
 
         // Assert
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Empty(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
 
-        string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        AccessTokenResponse? tokens = await response.Content.ReadFromJsonAsync<AccessTokenResponse>(TestContext.Current.CancellationToken);
+        SetCookieHeaderValue access = SetCookies.Find(response, AuthCookieNames.AccessToken)!;
+        SetCookieHeaderValue refresh = SetCookies.Find(response, AuthCookieNames.RefreshToken)!;
 
-        Assert.False(string.IsNullOrEmpty(tokens?.AccessToken));
-        Assert.DoesNotContain("refresh", body, StringComparison.OrdinalIgnoreCase);
-
-        string cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
-
-        Assert.StartsWith("chat_refresh_token=", cookie, StringComparison.Ordinal);
-        Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("path=/api/v1/auth", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.All([access, refresh], cookie =>
+        {
+            Assert.True(cookie.HttpOnly);
+            Assert.True(cookie.Secure);
+            Assert.Equal(SameSiteMode.Strict, cookie.SameSite);
+        });
+        Assert.Equal("/", access.Path.ToString());
+        Assert.Null(access.Expires);
+        Assert.Equal(AuthCookieNames.RefreshTokenPath, refresh.Path.ToString());
+        Assert.NotNull(refresh.Expires);
     }
 
     [Fact]
@@ -78,14 +77,16 @@ public sealed class LoginTests(IntegrationTestFactory factory)
     }
 
     [Fact]
-    public async Task GetCurrentUser_ShouldReturnTheTokenOwner_WhenBearerTokenIsValid()
+    public async Task GetCurrentUser_ShouldReturnTheTokenOwner_WhenAccessTokenCookieIsValid()
     {
         // Arrange
         await factory.ResetDatabasesAsync();
         TestUser user = await factory.CreateUserAsync("Jane");
+        string accessToken = SetCookies.GetValue(await factory.LoginAsync(user), AuthCookieNames.AccessToken);
+        using HttpClient client = factory.CreateClientWithCookies(accessToken);
 
         // Act
-        UserResponse? me = await user.Client.GetFromJsonAsync<UserResponse>("/api/v1/users/me", TestContext.Current.CancellationToken);
+        UserResponse? me = await client.GetFromJsonAsync<UserResponse>("/api/v1/users/me", TestContext.Current.CancellationToken);
 
         // Assert
         Assert.NotNull(me);

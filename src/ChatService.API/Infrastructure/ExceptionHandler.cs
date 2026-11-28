@@ -27,22 +27,9 @@ internal sealed class ExceptionHandler(ILogger<ExceptionHandler> logger)
         Exception exception,
         CancellationToken cancellationToken)
     {
-        // The client went away: there is nobody to answer and nothing went wrong on the server.
-        if (exception is OperationCanceledException && httpContext.RequestAborted.IsCancellationRequested)
-        {
-            return true;
-        }
-
         Error error;
 
-        if (exception is BadHttpRequestException badRequest)
-        {
-            // Kestrel or model binding rejected the request itself (unreadable body, body too large): a client error.
-            logger.LogInformation(exception, "Bad request");
-
-            error = new Error("Request.Invalid", "The request could not be read", (HttpStatusCode)badRequest.StatusCode);
-        }
-        else if (exception is ConcurrencyException)
+        if (exception is ConcurrencyException)
         {
             logger.LogWarning(exception, "Concurrency conflict");
 

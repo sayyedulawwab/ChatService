@@ -9,6 +9,7 @@ using ChatService.Application.Users.Refresh;
 using ChatService.Application.Users.Register;
 using ChatService.Domain.Abstractions;
 using ChatService.Domain.Users;
+using ChatService.Infrastructure.Auth;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -42,7 +43,7 @@ public class AuthController() : ControllerBase
     [MapToApiVersion(1)]
     [HttpPost("login")]
     [EnableRateLimiting(CredentialsRateLimitOptions.PolicyName)]
-    [ProducesResponseType<AccessTokenResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Login(
         LoginUserRequest request,
         ICommandHandler<LoginUserCommand, AuthTokensResponse> handler,
@@ -57,44 +58,44 @@ public class AuthController() : ControllerBase
             return result.Error.ToActionResult();
         }
 
-        RefreshTokenCookie.Write(Response, result.Value.RefreshToken, result.Value.RefreshTokenExpiresOnUtc);
+        // The tokens go only into HttpOnly cookies, never into the body, so page scripts never see them.
+        AuthCookies.Append(Response, result.Value);
 
-        return Ok(new AccessTokenResponse(result.Value.AccessToken));
+        return NoContent();
     }
 
-    /// <summary>Rotates the refresh token in the cookie and returns a new access token.</summary>
     [MapToApiVersion(1)]
     [HttpPost("refresh")]
     [EnableRateLimiting(TokensRateLimitOptions.PolicyName)]
-    [ProducesResponseType<AccessTokenResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Refresh(
         ICommandHandler<RefreshAccessTokenCommand, AuthTokensResponse> handler,
         CancellationToken cancellationToken)
     {
-        string? refreshToken = RefreshTokenCookie.Read(Request);
+        string? refreshToken = Request.Cookies[AuthCookieNames.RefreshToken];
 
-        // No cookie means not signed in, which is a 401 like any other unusable token, not a 400.
         if (string.IsNullOrEmpty(refreshToken))
         {
             return UserErrors.InvalidRefreshToken.ToActionResult();
         }
 
-        Result<AuthTokensResponse> result = await handler.HandleAsync(new RefreshAccessTokenCommand(refreshToken), cancellationToken);
+        var command = new RefreshAccessTokenCommand(refreshToken);
+
+        Result<AuthTokensResponse> result = await handler.HandleAsync(command, cancellationToken);
 
         if (result.IsFailure)
         {
-            // The token can never work again, so the browser can stop sending it.
-            RefreshTokenCookie.Clear(Response);
+            // The token is useless now (unknown, expired or revoked), so the browser drops both cookies.
+            AuthCookies.Delete(Response);
 
             return result.Error.ToActionResult();
         }
 
-        RefreshTokenCookie.Write(Response, result.Value.RefreshToken, result.Value.RefreshTokenExpiresOnUtc);
+        AuthCookies.Append(Response, result.Value);
 
-        return Ok(new AccessTokenResponse(result.Value.AccessToken));
+        return NoContent();
     }
 
-    /// <summary>Revokes the refresh token in the cookie and clears the cookie. Always succeeds.</summary>
     [MapToApiVersion(1)]
     [HttpPost("logout")]
     [EnableRateLimiting(TokensRateLimitOptions.PolicyName)]
@@ -103,19 +104,24 @@ public class AuthController() : ControllerBase
         ICommandHandler<LogoutUserCommand> handler,
         CancellationToken cancellationToken)
     {
-        string? refreshToken = RefreshTokenCookie.Read(Request);
+        string? refreshToken = Request.Cookies[AuthCookieNames.RefreshToken];
 
-        if (!string.IsNullOrEmpty(refreshToken))
+        // The cookies are cleared even when there is no token to revoke or the request fails.
+        AuthCookies.Delete(Response);
+
+        if (string.IsNullOrEmpty(refreshToken))
         {
-            Result result = await handler.HandleAsync(new LogoutUserCommand(refreshToken), cancellationToken);
-
-            if (result.IsFailure)
-            {
-                return result.Error.ToActionResult();
-            }
+            return NoContent();
         }
 
-        RefreshTokenCookie.Clear(Response);
+        var command = new LogoutUserCommand(refreshToken);
+
+        Result result = await handler.HandleAsync(command, cancellationToken);
+
+        if (result.IsFailure)
+        {
+            return result.Error.ToActionResult();
+        }
 
         return NoContent();
     }

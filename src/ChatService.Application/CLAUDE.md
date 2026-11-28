@@ -13,7 +13,7 @@ Abstractions/
 Exceptions/    ConcurrencyException, UniqueConstraintException
 Conversations/ IConversationRepository, IMessageRepository, MessagePaging, responses, one folder per operation
 Rooms/         responses, RoomAccess, RoomJoining, RoomResponses, rule extensions, one folder per operation
-Users/         IUserQueryRepository, AuthTokensResponse, AccessTokenResponse, UserResponse, one folder per operation
+Users/         IUserQueryRepository, AuthTokensResponse, UserResponse, one folder per operation
 DependencyInjection.cs
 ```
 
@@ -36,7 +36,7 @@ DependencyInjection.cs
 3. Business checks (membership through `RoomAccess.CheckMemberAsync`, duplicates).
 4. Change state only through domain methods; propagate their `Result`.
 5. `dbContext.{Set}.Add` new aggregates; tracked ones need nothing.
-6. `SaveChangesAsync` once, never on a failure path. Work that can't commit in one save (an `ExecuteUpdateAsync` plus tracked changes, as in refresh) goes inside `dbContext.ExecuteInTransactionAsync`. Catch `UniqueConstraintException`/`ConcurrencyException` only where a race is expected.
+6. `SaveChangesAsync` once, never on a failure path. Catch `UniqueConstraintException`/`ConcurrencyException` only where a race is expected.
 7. Return the id or response (implicit `Result<T>`).
 
 Load many entities by id in one query (`ids.Contains(user.Id)`), never one per item. Mongo writes happen after the PostgreSQL save and are idempotent (see the root guide).
