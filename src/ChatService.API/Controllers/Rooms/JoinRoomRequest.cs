@@ -1,5 +1,4 @@
-﻿using System.Text.Json.Serialization;
-
 namespace ChatService.API.Controllers.Rooms;
 
-public record JoinRoomRequest([property: JsonRequired] long roomId);
+/// <param name="password">Required for a private room, ignored for a public one. The whole body may be omitted.</param>
+public record JoinRoomRequest(string? password);

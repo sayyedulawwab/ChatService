@@ -26,7 +26,7 @@ internal sealed class LoginUserQueryHandler : IQueryHandler<LoginUserQuery, Acce
 
         if (user is null)
         {
-            return Result.Failure<AccessTokenResponse>(UserErrors.NotFound);
+            return Result.Failure<AccessTokenResponse>(UserErrors.InvalidCredentials);
         }
 
         var isPasswordValid = _passwordHasher.Verify(request.password, user.PasswordHash);

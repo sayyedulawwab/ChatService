@@ -1,139 +1,147 @@
-﻿using ChatService.Application.Abstractions.Caching;
+﻿using System.Security.Claims;
+using ChatService.API.Extensions;
 using ChatService.Application.Abstractions.Messaging;
-using ChatService.Application.Conversations.CreateConversation;
-using ChatService.Infrastructure.Auth;
+using ChatService.Application.Conversations;
+using ChatService.Application.Conversations.SendDirectMessage;
+using ChatService.Application.Conversations.SendRoomMessage;
+using ChatService.Application.Rooms.CheckMembership;
+using ChatService.Application.Rooms.GetMemberRoomIds;
+using ChatService.Domain.Abstractions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.Tokens;
-using System.Globalization;
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
-using System.Text;
 
 namespace ChatService.API.Hubs;
 
-public class ChatHub : Hub
+/// <summary>
+/// Real-time chat. Authenticated by the JWT bearer handler (the token arrives as the
+/// <c>access_token</c> query parameter), and the caller's identity always comes from the token.
+/// </summary>
+[Authorize]
+public sealed class ChatHub : Hub<IChatClient>
 {
-    private readonly ICacheRepository _cacheRepository;
-    private readonly ICommandHandler<AddMessageCommand, string> _addMessageHandler;
-    private readonly JwtOptions _jwtOptions;
+    private readonly PresenceTracker _presence;
+    private readonly IServiceProvider _services;
 
-    public ChatHub(ICacheRepository cacheRepository, ICommandHandler<AddMessageCommand, string> addMessageHandler, IOptions<JwtOptions> jwtOptions)
+    public ChatHub(PresenceTracker presence, IServiceProvider services)
     {
-        _cacheRepository = cacheRepository;
-        _addMessageHandler = addMessageHandler;
-        _jwtOptions = jwtOptions.Value;
+        _presence = presence;
+        _services = services;
     }
+
+    private long UserId => Context.User!.GetUserId();
+
+    private string Username => Context.User!.FindFirstValue(ClaimTypes.Name) ?? $"User {UserId}";
 
     public override async Task OnConnectedAsync()
     {
-        var token = Context.GetHttpContext()?.Request.Query["access_token"].ToString();
+        var userId = UserId;
 
-        if (string.IsNullOrEmpty(token))
+        // Track the connection before loading rooms: a REST join landing in between then reaches
+        // this connection through the tracker, and adding it to a group twice is harmless.
+        var cameOnline = _presence.Connected(userId, Context.ConnectionId);
+
+        // Receive events for every room the user belongs to, not only the open one (unread badges).
+        var roomIds = await Handle<GetMemberRoomIdsQuery, List<long>>(new GetMemberRoomIdsQuery(userId));
+        foreach (var roomId in roomIds)
         {
-            await Clients.Caller.SendAsync("Error", "Authentication failed: No token provided");
-            Context.Abort();
-            return;
+            await Groups.AddToGroupAsync(Context.ConnectionId, RoomGroups.For(roomId));
         }
 
-        if (!ValidateJwtToken(token))
+        if (cameOnline)
         {
-            await Clients.Caller.SendAsync("Error", "Authentication failed: Invalid token");
-            Context.Abort();
-            return;
+            await Clients.All.UserOnline(userId);
         }
 
         await base.OnConnectedAsync();
     }
 
-    private bool ValidateJwtToken(string token)
-    {
-        try
-        {
-            var tokenHandler = new JwtSecurityTokenHandler();
-            var key = Encoding.UTF8.GetBytes(_jwtOptions.SecretKey);
-            var validationParameters = new TokenValidationParameters
-            {
-                ValidateIssuer = true,
-                ValidateAudience = true,
-                ValidateLifetime = true,
-                ValidIssuer = _jwtOptions.Issuer,
-                ValidAudience = _jwtOptions.Audience,
-                IssuerSigningKey = new SymmetricSecurityKey(key)
-            };
-
-            var principal = tokenHandler.ValidateToken(token, validationParameters, out _);
-
-            return principal.Identity?.IsAuthenticated == true;
-        }
-        catch (Exception ex) when (ex is SecurityTokenException or ArgumentException)
-        {
-            return false;
-        }
-    }
-
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        // Retrieve the cached connection information
-        var cachedConnection = await _cacheRepository.GetAsync<UserConnection>($"connection-{Context.ConnectionId}");
-        if (cachedConnection is not null)
+        var userId = UserId;
+
+        if (_presence.Disconnected(userId, Context.ConnectionId))
         {
-            // Clean up the cache and notify the group
-            await _cacheRepository.RemoveAsync($"connection-{Context.ConnectionId}");
-            await Groups.RemoveFromGroupAsync(Context.ConnectionId, cachedConnection.roomId);
-            await Clients.Group(cachedConnection.roomId)
-                         .SendAsync("UserLeft", cachedConnection.username);
+            await Clients.All.UserOffline(userId);
         }
+
         await base.OnDisconnectedAsync(exception);
     }
 
-    public async Task JoinSpecificChatRoom(UserConnection connection)
-    {
-        // Add the connection to the group and cache the user details
-        await Groups.AddToGroupAsync(Context.ConnectionId, connection.roomId);
-        await _cacheRepository.SetAsync($"connection-{Context.ConnectionId}", connection, TimeSpan.FromHours(1));
+    public IReadOnlyList<long> GetOnlineUsers() => _presence.OnlineUsers();
 
-        // Notify group members about the new user
-        await Clients.Group(connection.roomId)
-                     .SendAsync("UserJoined", "admin", $"{connection.username} has joined");
+    public async Task SubscribeToRoom(long roomId)
+    {
+        await Handle<CheckMembershipQuery, bool>(new CheckMembershipQuery(roomId, UserId));
+        await Groups.AddToGroupAsync(Context.ConnectionId, RoomGroups.For(roomId));
     }
 
-    public async Task SendMessage(string roomId, string senderId, string content)
+    public async Task UnsubscribeFromRoom(long roomId)
     {
-        // Fetch the cached connection details
-        var cachedConnection = await _cacheRepository.GetAsync<UserConnection>($"connection-{Context.ConnectionId}");
-        if (cachedConnection is null)
+        await Groups.RemoveFromGroupAsync(Context.ConnectionId, RoomGroups.For(roomId));
+    }
+
+    public async Task<MessageResponse> SendRoomMessage(long roomId, string content)
+    {
+        var message = await HandleCommand<SendRoomMessageCommand, MessageResponse>(
+            new SendRoomMessageCommand(roomId, UserId, content ?? string.Empty));
+
+        await Clients.Group(RoomGroups.For(roomId)).ReceiveMessage(message);
+
+        return message;
+    }
+
+    public async Task<MessageResponse> SendDirectMessage(long recipientId, string content)
+    {
+        var senderId = UserId;
+
+        var message = await HandleCommand<SendDirectMessageCommand, MessageResponse>(
+            new SendDirectMessageCommand(senderId, recipientId, content ?? string.Empty));
+
+        // Both users, all their connections: the sender's other tabs see the message too.
+        await Clients.Users(
+                senderId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .ReceiveDirectMessage(message, recipientId);
+
+        return message;
+    }
+
+    public async Task Typing(long roomId)
+    {
+        var userId = UserId;
+
+        await Handle<CheckMembershipQuery, bool>(new CheckMembershipQuery(roomId, userId));
+        await Clients.OthersInGroup(RoomGroups.For(roomId)).UserTyping(roomId, userId, Username);
+    }
+
+    public async Task TypingDirect(long recipientId)
+    {
+        if (recipientId == UserId)
         {
-            await Clients.Caller.SendAsync("Error", "User not in any chat room.");
             return;
         }
 
-        // Prepare the message and cache it in the room's chat history
-        var message = new
-        {
-            Username = cachedConnection.username,
-            Message = content,
-            Timestamp = DateTime.UtcNow
-        };
-        await _cacheRepository.AddToListAsync($"room-{cachedConnection.roomId}", message);
-
-        // Persist the message to the database
-        var command = new AddMessageCommand(
-            long.Parse(roomId, CultureInfo.InvariantCulture),
-            long.Parse(senderId, CultureInfo.InvariantCulture),
-            content);
-        await _addMessageHandler.Handle(command, Context.ConnectionAborted);
-
-        // Broadcast the message to the group
-        await Clients.Group(cachedConnection.roomId)
-                     .SendAsync("ReceiveMessage", cachedConnection.username, content);
+        await Clients.User(recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .UserTypingDirect(UserId, Username);
     }
 
-    public async Task Typing(string roomId, string username)
+    private async Task<TResponse> Handle<TQuery, TResponse>(TQuery query)
+        where TQuery : IQuery<TResponse>
     {
-        // Store typing state with an expiration
-        await Clients.Group(roomId).SendAsync("UserTyping", username);
+        var handler = _services.GetRequiredService<IQueryHandler<TQuery, TResponse>>();
+        return Unwrap(await handler.Handle(query, Context.ConnectionAborted));
     }
 
+    private async Task<TResponse> HandleCommand<TCommand, TResponse>(TCommand command)
+        where TCommand : ICommand<TResponse>
+    {
+        var handler = _services.GetRequiredService<ICommandHandler<TCommand, TResponse>>();
+        return Unwrap(await handler.Handle(command, Context.ConnectionAborted));
+    }
+
+    // A HubException's message reaches the client (other exceptions are hidden), so the
+    // caller's invoke promise rejects with a readable reason.
+    private static T Unwrap<T>(Result<T> result) => result.IsSuccess
+        ? result.Value
+        : throw new HubException(result.Error.ToHubMessage());
 }

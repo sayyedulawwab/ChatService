@@ -73,6 +73,12 @@ namespace ChatService.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_on");
 
+                    b.Property<string>("InviteCode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("invite_code");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -80,12 +86,15 @@ namespace ChatService.Infrastructure.Migrations
                         .HasColumnName("name");
 
                     b.Property<string>("PasswordHash")
-                        .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("password_hash");
 
                     b.HasKey("Id")
                         .HasName("pk_rooms");
+
+                    b.HasIndex("InviteCode")
+                        .IsUnique()
+                        .HasDatabaseName("ix_rooms_invite_code");
 
                     b.ToTable("rooms", (string)null);
                 });
@@ -135,7 +144,7 @@ namespace ChatService.Infrastructure.Migrations
                     b.HasOne("ChatService.Domain.Rooms.Room", null)
                         .WithMany("Members")
                         .HasForeignKey("RoomId")
-                        .OnDelete(DeleteBehavior.NoAction)
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_members_room_room_id");
 

@@ -8,11 +8,12 @@ public static class UserErrors
         "User with provided email already exists");
 
     public static readonly Error NotFound = Error.NotFound(
-        "User.Found",
+        "User.NotFound",
         "The user with the specified identifier was not found");
 
-    public static readonly Error InvalidCredentials = Error.Conflict(
+    // Same error for an unknown email and a wrong password, so login doesn't reveal which emails are registered.
+    public static readonly Error InvalidCredentials = Error.Unauthorized(
         "User.InvalidCredentials",
-        "The provided credentials were invalid");
+        "The email or password is incorrect");
 
 }

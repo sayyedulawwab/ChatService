@@ -53,7 +53,7 @@ public static class DependencyInjection
             return new MongoDbContext(settings.ConnectionString, settings.DatabaseName);
         });
 
-        // Redis: SignalR connection state.
+        // Redis: registered for caching, not used by any feature at the moment.
         var redisConnectionString = configuration.GetConnectionString("Redis")
             ?? throw new InvalidOperationException("Connection string 'Redis' is not configured.");
 

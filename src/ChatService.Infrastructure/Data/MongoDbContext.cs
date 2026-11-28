@@ -51,10 +51,44 @@ public sealed class MongoDbContext : IDisposable
 
     private void CreateIndexes()
     {
-        var conversationIndex = Builders<Conversation>.IndexKeys.Ascending(c => c.RoomId);
-        Conversations.Indexes.CreateOne(new CreateIndexModel<Conversation>(conversationIndex));
+        // Databases created before the unique room index have a plain RoomId_1 index with the same
+        // key; drop it so the unique one below can be created.
+        var existingIndexNames = Conversations.Indexes.List().ToList()
+            .Select(index => index["name"].AsString);
+        if (existingIndexNames.Contains("RoomId_1"))
+        {
+            Conversations.Indexes.DropOne("RoomId_1");
+        }
 
-        var messageIndex = Builders<Message>.IndexKeys.Ascending(m => m.ConversationId);
-        Messages.Indexes.CreateOne(new CreateIndexModel<Message>(messageIndex));
+        // One conversation per room. Partial, because direct conversations have no room id.
+        Conversations.Indexes.CreateOne(new CreateIndexModel<Conversation>(
+            Builders<Conversation>.IndexKeys.Ascending(c => c.RoomId),
+            new CreateIndexOptions<Conversation>
+            {
+                Name = "ux_room_conversation",
+                Unique = true,
+                PartialFilterExpression = Builders<Conversation>.Filter.Eq(c => c.IsGroup, true)
+            }));
+
+        // One conversation per pair of users. Partial on the field's type, so rooms (null) and
+        // direct conversations stored before the field existed are left out.
+        Conversations.Indexes.CreateOne(new CreateIndexModel<Conversation>(
+            Builders<Conversation>.IndexKeys.Ascending(c => c.DirectKey),
+            new CreateIndexOptions<Conversation>
+            {
+                Name = "ux_direct_conversation",
+                Unique = true,
+                PartialFilterExpression = Builders<Conversation>.Filter.Type(c => c.DirectKey, BsonType.String)
+            }));
+
+        // Direct conversations of a user (multikey over the two participants).
+        Conversations.Indexes.CreateOne(new CreateIndexModel<Conversation>(
+            Builders<Conversation>.IndexKeys.Ascending(c => c.Participants),
+            new CreateIndexOptions { Name = "ix_participants" }));
+
+        // History pages: newest first within a conversation.
+        Messages.Indexes.CreateOne(new CreateIndexModel<Message>(
+            Builders<Message>.IndexKeys.Ascending(m => m.ConversationId).Descending(m => m.CreatedOn).Descending(m => m.Id),
+            new CreateIndexOptions { Name = "ix_conversation_created" }));
     }
 }

@@ -1,8 +1,8 @@
-﻿using ChatService.Application.Abstractions.Messaging;
+﻿using ChatService.API.Extensions;
+using ChatService.Application.Abstractions.Messaging;
 using ChatService.Application.Conversations;
-using ChatService.Application.Conversations.CreateConversation;
-using ChatService.Application.Conversations.GetConversationByRoomId;
-using ChatService.API.Extensions;
+using ChatService.Application.Conversations.GetDirectConversations;
+using ChatService.Application.Conversations.GetDirectMessages;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -12,37 +12,24 @@ namespace ChatService.API.Controllers.Conversations;
 [Authorize]
 public class ConversationsController : ControllerBase
 {
-    [HttpPost]
-    public async Task<IActionResult> CreateConversation(CreateConversationRequest request, ICommandHandler<CreateConversationCommand, string> handler, CancellationToken cancellationToken)
+    [HttpGet("direct")]
+    public async Task<IActionResult> GetDirectConversations(IQueryHandler<GetDirectConversationsQuery, List<DirectConversationResponse>> handler, CancellationToken cancellationToken)
     {
-        var command = new CreateConversationCommand(
-            request.roomId,
-            request.participants);
+        var result = await handler.Handle(new GetDirectConversationsQuery(User.GetUserId()), cancellationToken);
 
-        var result = await handler.Handle(command, cancellationToken);
-
-        if (result.IsFailure)
-        {
-            return result.Error.ToActionResult();
-        }
-
-        return Ok(result.Value);
+        return result.IsFailure ? result.Error.ToActionResult() : Ok(result.Value);
     }
 
-    [HttpGet("{roomId}")]
-    [AllowAnonymous]
-    public async Task<IActionResult> GetConversation(long roomId, [FromQuery] int page, [FromQuery] int pageSize, IQueryHandler<GetConversationByRoomIdQuery, ConversationResponse> handler, CancellationToken cancellationToken)
+    [HttpGet("direct/{userId:long}/messages")]
+    public async Task<IActionResult> GetDirectMessages(
+        long userId,
+        IQueryHandler<GetDirectMessagesQuery, MessagePageResponse> handler,
+        CancellationToken cancellationToken,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50)
     {
-        var query = new GetConversationByRoomIdQuery(roomId, page, pageSize);
+        var result = await handler.Handle(new GetDirectMessagesQuery(User.GetUserId(), userId, page, pageSize), cancellationToken);
 
-        var result = await handler.Handle(query, cancellationToken);
-
-        if (result.IsFailure)
-        {
-            return result.Error.ToActionResult();
-        }
-
-        return Ok(result.Value);
+        return result.IsFailure ? result.Error.ToActionResult() : Ok(result.Value);
     }
-
 }

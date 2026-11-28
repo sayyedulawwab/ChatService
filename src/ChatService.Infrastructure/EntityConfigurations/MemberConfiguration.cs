@@ -32,9 +32,10 @@ public class MemberConfiguration : IEntityTypeConfiguration<Member>
                .HasForeignKey(member => member.UserId)
                .OnDelete(DeleteBehavior.NoAction);
 
+        // A membership belongs to its room: removing it from Room.Members (leaving) deletes the row.
         builder.HasOne<Room>()
                .WithMany(room => room.Members)
                .HasForeignKey(member => member.RoomId)
-               .OnDelete(DeleteBehavior.NoAction);
+               .OnDelete(DeleteBehavior.Cascade);
     }
 }

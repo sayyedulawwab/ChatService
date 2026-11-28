@@ -1,4 +1,6 @@
 ﻿using ChatService.Application.Abstractions.Messaging;
+using ChatService.Application.Users;
+using ChatService.Application.Users.SearchUsers;
 using ChatService.Application.Users.Login;
 using ChatService.Application.Users.Register;
 using ChatService.API.Extensions;
@@ -28,6 +30,14 @@ public class UsersController : ControllerBase
         }
 
         return Ok(result.Value);
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> Search([FromQuery] string? search, IQueryHandler<SearchUsersQuery, List<UserSummaryResponse>> handler, CancellationToken cancellationToken)
+    {
+        var result = await handler.Handle(new SearchUsersQuery(search, User.GetUserId()), cancellationToken);
+
+        return result.IsFailure ? result.Error.ToActionResult() : Ok(result.Value);
     }
 
     [AllowAnonymous]

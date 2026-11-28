@@ -35,4 +35,5 @@ jobs:
       - name: Unit and architecture tests
         run: |
           dotnet test --project tests/ChatService.Domain.UnitTests --no-build --configuration Release
+          dotnet test --project tests/ChatService.Application.UnitTests --no-build --configuration Release
           dotnet test --project tests/ChatService.ArchitectureTests --no-build --configuration Release
