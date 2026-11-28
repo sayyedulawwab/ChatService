@@ -4,7 +4,7 @@ using ChatService.Domain.Rooms;
 
 namespace ChatService.Application.Rooms.GetRoom;
 
-internal sealed class GetRoomQueryHandler : IQueryHandler<GetRoomQuery, RoomResponse>
+internal sealed class GetRoomQueryHandler : IQueryHandler<GetRoomQuery, RoomDetailsResponse>
 {
     private readonly IRoomRepository _roomRepository;
     public GetRoomQueryHandler(IRoomRepository roomRepository)
@@ -12,24 +12,36 @@ internal sealed class GetRoomQueryHandler : IQueryHandler<GetRoomQuery, RoomResp
         _roomRepository = roomRepository;
     }
 
-    public async Task<Result<RoomResponse>> Handle(GetRoomQuery request, CancellationToken cancellationToken)
+    public async Task<Result<RoomDetailsResponse>> Handle(GetRoomQuery request, CancellationToken cancellationToken)
     {
         var room = await _roomRepository.GetByIdWithMembers(request.roomId);
 
         if (room is null)
         {
-            return Result.Failure<RoomResponse>(Error.NullValue);
+            return Result.Failure<RoomDetailsResponse>(RoomErrors.NotFound);
         }
 
-        var roomResponse = new RoomResponse()
+        var isMember = room.IsMember(request.userId);
+
+        if (room.IsPrivate && !isMember)
         {
+            return Result.Failure<RoomDetailsResponse>(RoomErrors.NotMember);
+        }
+
+        var roomResponse = new RoomDetailsResponse()
+        {
+            Id = room.Id,
             Name = room.Name,
-            Members = room.Members.Select(member => new MemberResponse
-            {
-                Name = member.User.Name,
-                Role = member.Role.ToString(),
-                JoinedOn = member.JoinedOn
-            }).ToList()
+            IsPrivate = room.IsPrivate,
+            IsMember = isMember,
+            InviteCode = isMember ? room.InviteCode : null,
+            CreatedOn = room.CreatedOn,
+            Members = isMember
+                ? room.Members
+                    .OrderBy(member => member.JoinedOn)
+                    .Select(member => member.ToResponse(member.User))
+                    .ToList()
+                : []
         };
 
         return roomResponse;

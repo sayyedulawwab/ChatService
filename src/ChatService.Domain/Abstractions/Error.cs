@@ -17,4 +17,10 @@ public record Error(string name, string description, HttpResponseStatusCodes cod
 
     public static Error Conflict(string name, string description) =>
         new(name, description, HttpResponseStatusCodes.Conflict);
+
+    public static Error Unauthorized(string name, string description) =>
+        new(name, description, HttpResponseStatusCodes.Unauthorized);
+
+    public static Error Forbidden(string name, string description) =>
+        new(name, description, HttpResponseStatusCodes.Forbidden);
 }

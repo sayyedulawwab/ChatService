@@ -18,8 +18,17 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
         builder.Property(room => room.Name)
                .HasMaxLength(200);
 
-        builder.Property(room => room.PasswordHash);
+        builder.Property(room => room.PasswordHash)
+               .IsRequired(false);
+
+        builder.Property(room => room.InviteCode)
+               .HasMaxLength(32);
+
+        builder.HasIndex(room => room.InviteCode)
+               .IsUnique();
 
         builder.Property(room => room.CreatedOn);
+
+        builder.Ignore(room => room.IsPrivate);
     }
 }

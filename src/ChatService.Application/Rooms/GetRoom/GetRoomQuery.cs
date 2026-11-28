@@ -2,4 +2,4 @@
 
 namespace ChatService.Application.Rooms.GetRoom;
 
-public record GetRoomQuery(long roomId) : IQuery<RoomResponse>;
+public record GetRoomQuery(long roomId, long userId) : IQuery<RoomDetailsResponse>;

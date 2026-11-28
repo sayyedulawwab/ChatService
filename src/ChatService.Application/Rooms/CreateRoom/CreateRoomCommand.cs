@@ -2,4 +2,5 @@
 
 namespace ChatService.Application.Rooms.CreateRoom;
 
-public record CreateRoomCommand(string name, string password, long userId) : ICommand<long>;
+/// <param name="password">Null or blank creates a public room.</param>
+public record CreateRoomCommand(string name, string? password, long userId) : ICommand<RoomSummaryResponse>;

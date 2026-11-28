@@ -6,6 +6,9 @@ using System.Text;
 namespace ChatService.Infrastructure.Auth;
 internal sealed class JwtBearerOptionsSetup : IConfigureNamedOptions<JwtBearerOptions>
 {
+    // Must match the path the hub is mapped to in Program.cs.
+    private const string HubPath = "/chat";
+
     private readonly JwtOptions _jwtOptions;
 
     public JwtBearerOptionsSetup(IOptions<JwtOptions> jwtOptions)
@@ -26,6 +29,23 @@ internal sealed class JwtBearerOptionsSetup : IConfigureNamedOptions<JwtBearerOp
             IssuerSigningKey = new SymmetricSecurityKey(
                 Encoding.UTF8.GetBytes(_jwtOptions.SecretKey))
 
+        };
+
+        // Browsers can't set headers on WebSocket or server-sent-event requests, so the SignalR
+        // client sends the token as the access_token query parameter. Accept it only on the hub path.
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"].ToString();
+
+                if (!string.IsNullOrEmpty(accessToken) && context.HttpContext.Request.Path.StartsWithSegments(HubPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    context.Token = accessToken;
+                }
+
+                return Task.CompletedTask;
+            }
         };
     }
 

@@ -10,4 +10,9 @@
     <ProjectReference Include="..\ChatService.Domain\ChatService.Domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Validators are internal; their unit tests live here. -->
+    <InternalsVisibleTo Include="ChatService.Application.UnitTests" />
+  </ItemGroup>
+
 </Project>
