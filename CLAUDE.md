@@ -12,7 +12,7 @@ Real-time chat backend: REST API plus a SignalR hub. This file and the per-proje
 | [src/ChatService.Domain/CLAUDE.md](src/ChatService.Domain/CLAUDE.md) | Entities, value objects, strongly typed ids, errors |
 | [src/ChatService.Application/CLAUDE.md](src/ChatService.Application/CLAUDE.md) | Commands and queries, handlers, validators, responses, auth use cases |
 | [src/ChatService.Infrastructure/CLAUDE.md](src/ChatService.Infrastructure/CLAUDE.md) | EF Core, MongoDB mapping, migrations, auth, DI |
-| [src/ChatService.API/CLAUDE.md](src/ChatService.API/CLAUDE.md) | Controllers, ProblemDetails, versioning, the refresh cookie, the hub, OpenAPI |
+| [src/ChatService.API/CLAUDE.md](src/ChatService.API/CLAUDE.md) | Controllers, ProblemDetails, versioning, the auth cookies and CSRF header, the hub, OpenAPI |
 | [tests/ChatService.IntegrationTests/CLAUDE.md](tests/ChatService.IntegrationTests/CLAUDE.md) | HTTP and hub tests (Testcontainers + Respawn) |
 
 ## Commands
@@ -105,5 +105,6 @@ Membership is checked in Application (`RoomAccess`, `SendRoomMessage`), so REST 
 
 - Presence (`PresenceTracker`) is in memory: correct for one instance only.
 - Emails are trimmed and stored lowercase, so the unique index catches case-only duplicates.
+- Auth matches EcommerceApp: both tokens in HttpOnly cookies, `X-CSRF: 1` on every write. The refresh handler revokes the old token and inserts the new one in two statements; if the insert fails the user signs in again (fails safe, as in EcommerceApp).
 - Login reports a missing user and a wrong password with the same `UserErrors.InvalidCredentials` (401). Keep it that way. There is no password-change endpoint; when one is added it must revoke all of the user's refresh tokens.
 - A room whose last member or admin leaves is kept, with no owner.

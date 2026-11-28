@@ -912,25 +912,8 @@
               }
             }
           },
-          "200": {
-            "description": "OK",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessTokenResponse"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessTokenResponse"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessTokenResponse"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           }
         }
       }
@@ -961,25 +944,8 @@
               }
             }
           },
-          "200": {
-            "description": "OK",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessTokenResponse"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessTokenResponse"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessTokenResponse"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           }
         }
       }
@@ -1019,17 +985,6 @@
   },
   "components": {
     "schemas": {
-      "AccessTokenResponse": {
-        "required": [
-          "accessToken"
-        ],
-        "type": "object",
-        "properties": {
-          "accessToken": {
-            "type": "string"
-          }
-        }
-      },
       "CreateRoomRequest": {
         "required": [
           "name",
@@ -1361,17 +1316,17 @@
       }
     },
     "securitySchemes": {
-      "Bearer": {
-        "type": "http",
-        "description": "Enter a valid JSON web token here",
-        "scheme": "Bearer",
-        "bearerFormat": "JWT"
+      "AccessTokenCookie": {
+        "type": "apiKey",
+        "description": "Set by POST /api/v1/auth/login as an HttpOnly cookie",
+        "name": "__Host-access_token",
+        "in": "cookie"
       }
     }
   },
   "security": [
     {
-      "Bearer": [ ]
+      "AccessTokenCookie": [ ]
     }
   ],
   "tags": [

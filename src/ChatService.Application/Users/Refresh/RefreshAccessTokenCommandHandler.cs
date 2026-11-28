@@ -41,7 +41,18 @@ internal sealed class RefreshAccessTokenCommandHandler(
             return Result.Failure<AuthTokensResponse>(UserErrors.InvalidRefreshToken);
         }
 
-        // Everything that can fail comes before the old token is revoked, so a failure leaves the session usable.
+        // The conditional update lets only one of two concurrent requests with the same token win.
+        int revoked = await dbContext.RefreshTokens
+            .Where(token => token.Id == stored.Id && token.RevokedOnUtc == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(token => token.RevokedOnUtc, now), cancellationToken);
+
+        if (revoked == 0)
+        {
+            await RevokeAllAsync(stored.UserId, now, cancellationToken);
+
+            return Result.Failure<AuthTokensResponse>(UserErrors.InvalidRefreshToken);
+        }
+
         User? user = await dbContext.Users.AsNoTracking().FirstOrDefaultAsync(user => user.Id == stored.UserId, cancellationToken);
 
         if (user is null)
@@ -59,36 +70,13 @@ internal sealed class RefreshAccessTokenCommandHandler(
         string refreshToken = jwtService.GenerateRefreshToken();
         DateTime refreshTokenExpiresOnUtc = now.Add(jwtService.RefreshTokenLifetime);
 
-        // Revoking the old token and storing the new one commit together: the session is never left without a token.
-        bool rotated = await dbContext.ExecuteInTransactionAsync(async ct =>
-        {
-            // The conditional update lets only one of two concurrent requests with the same token win.
-            int revoked = await dbContext.RefreshTokens
-                .Where(token => token.Id == stored.Id && token.RevokedOnUtc == null)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(token => token.RevokedOnUtc, now), ct);
+        dbContext.RefreshTokens.Add(RefreshToken.Create(
+            user.Id,
+            jwtService.HashRefreshToken(refreshToken),
+            now,
+            refreshTokenExpiresOnUtc));
 
-            if (revoked == 0)
-            {
-                return false;
-            }
-
-            dbContext.RefreshTokens.Add(RefreshToken.Create(
-                user.Id,
-                jwtService.HashRefreshToken(refreshToken),
-                now,
-                refreshTokenExpiresOnUtc));
-
-            await dbContext.SaveChangesAsync(ct);
-
-            return true;
-        }, cancellationToken);
-
-        if (!rotated)
-        {
-            await RevokeAllAsync(stored.UserId, now, cancellationToken);
-
-            return Result.Failure<AuthTokensResponse>(UserErrors.InvalidRefreshToken);
-        }
+        await dbContext.SaveChangesAsync(cancellationToken);
 
         return new AuthTokensResponse(accessToken.Value, refreshToken, refreshTokenExpiresOnUtc);
     }

@@ -1,8 +1,7 @@
 using System.Net;
-using System.Net.Http.Json;
-using ChatService.Application.Users;
 using ChatService.Domain.Users;
 using ChatService.Infrastructure;
+using ChatService.Infrastructure.Auth;
 using ChatService.IntegrationTests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,23 +10,22 @@ namespace ChatService.IntegrationTests.Auth;
 
 public sealed class RefreshTokenTests(IntegrationTestFactory factory)
 {
-    private const string CookieName = "chat_refresh_token";
-
     [Fact]
-    public async Task Refresh_ShouldRotateCookieAndReturnNewAccessToken_WhenCookieIsValid()
+    public async Task Refresh_ShouldRotateBothCookies_WhenRefreshCookieIsValid()
     {
         // Arrange
         await factory.ResetDatabasesAsync();
         TestUser user = await factory.CreateUserAsync("Jane");
+        string refreshToken = SetCookies.GetValue(await factory.LoginAsync(user), AuthCookieNames.RefreshToken);
+        using HttpClient client = factory.CreateClientWithCookies(refreshToken: refreshToken);
 
         // Act
-        HttpResponseMessage response = await user.Client.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await client.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
 
         // Assert
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-
-        AccessTokenResponse? tokens = await response.Content.ReadFromJsonAsync<AccessTokenResponse>(TestContext.Current.CancellationToken);
-        Assert.False(string.IsNullOrEmpty(tokens?.AccessToken));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.False(string.IsNullOrEmpty(SetCookies.GetValue(response, AuthCookieNames.AccessToken)));
+        Assert.NotEqual(refreshToken, SetCookies.GetValue(response, AuthCookieNames.RefreshToken));
 
         List<RefreshToken> stored = await StoredTokensAsync();
         Assert.Equal(2, stored.Count);
@@ -41,18 +39,19 @@ public sealed class RefreshTokenTests(IntegrationTestFactory factory)
         // Arrange
         await factory.ResetDatabasesAsync();
         TestUser user = await factory.CreateUserAsync("Jane");
-        string firstToken = CookieFrom(await LoginAsync(user));
+        string firstToken = SetCookies.GetValue(await factory.LoginAsync(user), AuthCookieNames.RefreshToken);
 
-        using HttpClient attacker = ClientWithCookie(firstToken);
+        using HttpClient attacker = factory.CreateClientWithCookies(refreshToken: firstToken);
         HttpResponseMessage rotated = await attacker.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
-        Assert.Equal(HttpStatusCode.OK, rotated.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, rotated.StatusCode);
 
         // Act: the first token, already rotated, is presented again.
-        using HttpClient replay = ClientWithCookie(firstToken);
+        using HttpClient replay = factory.CreateClientWithCookies(refreshToken: firstToken);
         HttpResponseMessage response = await replay.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
 
         // Assert
         await ProblemAssert.HasCodeAsync(response, HttpStatusCode.Unauthorized, UserErrors.InvalidRefreshToken.Name);
+        Assert.Equal(string.Empty, SetCookies.GetValue(response, AuthCookieNames.RefreshToken));
 
         List<RefreshToken> stored = await StoredTokensAsync();
         Assert.All(stored, token => Assert.True(token.IsRevoked));
@@ -64,18 +63,18 @@ public sealed class RefreshTokenTests(IntegrationTestFactory factory)
         // Arrange
         await factory.ResetDatabasesAsync();
         TestUser user = await factory.CreateUserAsync("Jane");
-        string token = CookieFrom(await LoginAsync(user));
+        string token = SetCookies.GetValue(await factory.LoginAsync(user), AuthCookieNames.RefreshToken);
 
         // Act
         HttpResponseMessage[] responses = await Task.WhenAll(Enumerable.Range(0, 5).Select(async _ =>
         {
-            using HttpClient client = ClientWithCookie(token);
+            using HttpClient client = factory.CreateClientWithCookies(refreshToken: token);
 
             return await client.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
         }));
 
         // Assert
-        Assert.True(responses.Count(response => response.StatusCode == HttpStatusCode.OK) <= 1);
+        Assert.True(responses.Count(response => response.StatusCode == HttpStatusCode.NoContent) <= 1);
         Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.Unauthorized);
     }
 
@@ -84,7 +83,7 @@ public sealed class RefreshTokenTests(IntegrationTestFactory factory)
     {
         // Arrange
         await factory.ResetDatabasesAsync();
-        using HttpClient client = factory.CreateClient();
+        using HttpClient client = factory.CreateClientWithoutCookieJar();
 
         // Act
         HttpResponseMessage response = await client.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
@@ -98,7 +97,7 @@ public sealed class RefreshTokenTests(IntegrationTestFactory factory)
     {
         // Arrange
         await factory.ResetDatabasesAsync();
-        using HttpClient client = ClientWithCookie("not-a-real-token");
+        using HttpClient client = factory.CreateClientWithCookies(refreshToken: "not-a-real-token");
 
         // Act
         HttpResponseMessage response = await client.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
@@ -108,51 +107,29 @@ public sealed class RefreshTokenTests(IntegrationTestFactory factory)
     }
 
     [Fact]
-    public async Task Logout_ShouldRevokeTokenAndClearCookie()
+    public async Task Logout_ShouldRevokeTokenAndClearBothCookies()
     {
         // Arrange
         await factory.ResetDatabasesAsync();
         TestUser user = await factory.CreateUserAsync("Jane");
+        HttpResponseMessage login = await factory.LoginAsync(user);
+        string accessToken = SetCookies.GetValue(login, AuthCookieNames.AccessToken);
+        string refreshToken = SetCookies.GetValue(login, AuthCookieNames.RefreshToken);
+        using HttpClient client = factory.CreateClientWithCookies(accessToken, refreshToken);
 
         // Act
-        HttpResponseMessage response = await user.Client.PostAsync("/api/v1/auth/logout", content: null, TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await client.PostAsync("/api/v1/auth/logout", content: null, TestContext.Current.CancellationToken);
 
         // Assert
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
-        Assert.Contains(response.Headers.GetValues("Set-Cookie"), cookie => cookie.StartsWith($"{CookieName}=;", StringComparison.Ordinal));
+        Assert.Equal(string.Empty, SetCookies.GetValue(response, AuthCookieNames.AccessToken));
+        Assert.Equal(string.Empty, SetCookies.GetValue(response, AuthCookieNames.RefreshToken));
 
         List<RefreshToken> stored = await StoredTokensAsync();
         Assert.All(stored, token => Assert.True(token.IsRevoked));
 
-        HttpResponseMessage refresh = await user.Client.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
+        HttpResponseMessage refresh = await client.PostAsync("/api/v1/auth/refresh", content: null, TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.Unauthorized, refresh.StatusCode);
-    }
-
-    private static string CookieFrom(HttpResponseMessage response)
-    {
-        string header = response.Headers.GetValues("Set-Cookie").Single(cookie => cookie.StartsWith(CookieName + "=", StringComparison.Ordinal));
-
-        return header[(CookieName.Length + 1)..header.IndexOf(';', StringComparison.Ordinal)];
-    }
-
-    private async Task<HttpResponseMessage> LoginAsync(TestUser user)
-    {
-        using HttpClient client = factory.CreateClient(new() { BaseAddress = factory.ClientOptions.BaseAddress, HandleCookies = false });
-
-        return await client.PostAsJsonAsync(
-            "/api/v1/auth/login",
-            new API.Controllers.Auth.LoginUserRequest(user.Email, IntegrationTestFactory.Password),
-            TestContext.Current.CancellationToken);
-    }
-
-    // A client with no cookie jar that sends exactly this token, the way a copied cookie would be replayed.
-    private HttpClient ClientWithCookie(string refreshToken)
-    {
-        HttpClient client = factory.CreateClient(new() { BaseAddress = factory.ClientOptions.BaseAddress, HandleCookies = false });
-
-        client.DefaultRequestHeaders.Add("Cookie", $"{CookieName}={refreshToken}");
-
-        return client;
     }
 
     private Task<List<RefreshToken>> StoredTokensAsync() =>

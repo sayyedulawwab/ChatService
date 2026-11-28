@@ -5,9 +5,9 @@ ASP.NET Core 10 backend for a real-time chat application. Users register and sig
 ## Tech stack
 
 - .NET 10, ASP.NET Core Web API (controllers, Asp.Versioning), SignalR
-- EF Core 10 with PostgreSQL (Npgsql, snake_case naming)
+- EF Core 10 with PostgreSQL (Npgsql, snake_case naming); Dapper for hand-written SQL
 - MongoDB (official .NET driver)
-- JWT bearer authentication (`JsonWebTokenHandler`), bcrypt password hashing, rate limiting on `/auth`
+- JWTs (`JsonWebTokenHandler`) in HttpOnly cookies with a CSRF header, bcrypt password hashing, rate limiting on `/auth`
 - FluentValidation, Scrutor, Microsoft.AspNetCore.OpenApi with Swagger UI
 - xUnit v3, ArchUnitNET, Testcontainers, Respawn
 
@@ -89,14 +89,14 @@ In any other environment supply these as environment variables using the `Sectio
 
 ## API overview
 
-All REST routes are under `/api/v1` and require a bearer token unless noted. Every error is an RFC 9457 ProblemDetails (`application/problem+json`). Errors from the API's own rules carry a `code` extension such as `Room.NotMember`, and a validation failure (400) adds `errors`; the framework's own 401, 403 and 404 (missing or invalid token, unknown route) and unreadable JSON have no `code`. 403 means "not allowed" (wrong room password, not a member). `GET /health` is anonymous and returns only `Healthy` or `Unhealthy`.
+All REST routes are under `/api/v1` and require the access token cookie unless noted. Every request that changes data (anything but GET, HEAD, OPTIONS), including login, must send the header `X-CSRF: 1`, or it gets 403 `Request.MissingCsrfHeader`. Errors are RFC 9457 ProblemDetails (`application/problem+json`) with a `code` extension such as `Room.NotMember`; a validation failure (400) adds `errors`. 403 means "not allowed" (wrong room password, not a member). `GET /health` is anonymous and returns only `Healthy` or `Unhealthy`.
 
 | Method and route | Description |
 |---|---|
 | `POST /api/v1/auth/register` | Register (`name`, `email`, `password`); anonymous |
-| `POST /api/v1/auth/login` | Returns `{ accessToken }` and sets the refresh-token cookie; anonymous. Unknown email and wrong password both return 401. |
-| `POST /api/v1/auth/refresh` | Rotates the refresh-token cookie and returns a new `{ accessToken }`; anonymous (the cookie is the credential) |
-| `POST /api/v1/auth/logout` | Revokes the refresh token and clears the cookie; always 204 |
+| `POST /api/v1/auth/login` | Sets both token cookies and returns 204 with no body; anonymous. Unknown email and wrong password both return 401. |
+| `POST /api/v1/auth/refresh` | Rotates both cookies, 204; anonymous (the refresh cookie is the credential) |
+| `POST /api/v1/auth/logout` | Revokes the refresh token and clears both cookies; always 204 |
 | `GET /api/v1/users/me` | The signed-in user's id and name |
 | `GET /api/v1/users?search=` | Find other users by name (max 20). Email is deliberately not searchable, so the endpoint can't confirm whether an address is registered. |
 | `GET /api/v1/rooms` | Rooms the caller belongs to plus all public rooms |
@@ -112,11 +112,11 @@ All REST routes are under `/api/v1` and require a bearer token unless noted. Eve
 
 ### Sessions
 
-The access token lives 15 minutes and is meant to be kept in memory by the browser client. The refresh token is a random 32-byte value; only its SHA-256 hash is stored. It travels only in the `chat_refresh_token` cookie: `HttpOnly` (page scripts can't read it), `Secure`, `SameSite=Strict`, and `Path=/api/v1/auth`, so only the auth endpoints receive it. Every refresh revokes the presented token and issues a new one. A token used again after it was rotated or logged out revokes all of that user's tokens, so a stolen copy stops working as soon as either party uses it; of two concurrent refreshes with the same token, at most one wins.
+Both tokens travel only in `HttpOnly` (page scripts can't read them), `Secure`, `SameSite=Strict` cookies. The access token (15 minutes) is the session cookie `__Host-access_token` on `Path=/`. The refresh token is a random 32-byte value in `__Secure-refresh_token` on `Path=/api/v1/auth`, so only the auth endpoints receive it; only its SHA-256 hash is stored. The cookie prefixes make the browser enforce `Secure` and the path. SameSite stops other sites from sending the cookies, and the `X-CSRF` header stops a same-site page (such as a sibling subdomain) from forging a write: it can't add a custom header without a CORS preflight, which is allowed only for `Cors:AllowedOrigins`. The client and the API must therefore be on the same site. Every refresh revokes the presented token and issues a new one. A token used again after it was rotated or logged out revokes all of that user's tokens, so a stolen copy stops working as soon as either party uses it; of two concurrent refreshes with the same token, at most one wins.
 
 ### SignalR hub
 
-The hub is at `/chat` and uses `[Authorize]`: the client passes the access token as the `access_token` query-string parameter (accepted only on this path), and an invalid or expired token fails the connection with 401. The caller's identity always comes from the token. On connect, the connection joins the group of every room the user belongs to; REST joins and leaves add or remove all of the user's live connections.
+The hub is at `/chat` and uses `[Authorize]`: the browser sends the access token cookie on the negotiate request and the WebSocket handshake, and an invalid or expired token fails the connection with 401. Browsers apply no CORS to WebSockets, so the API refuses any hub request whose `Origin` isn't in `Cors:AllowedOrigins` (403 `Request.OriginNotAllowed`). The caller's identity always comes from the token. On connect, the connection joins the group of every room the user belongs to; REST joins and leaves add or remove all of the user's live connections.
 
 - Methods: `SendRoomMessage(roomId, content)` and `SendDirectMessage(recipientId, content)` (both return the saved message), `Typing(roomId)`, `TypingDirect(recipientId)`, `SubscribeToRoom(roomId)`, `UnsubscribeFromRoom(roomId)`, `GetOnlineUsers()`. Membership is checked on every room call; a failure throws a `HubException` with a readable message.
 - Client events: `ReceiveMessage`, `ReceiveDirectMessage`, `UserTyping`, `UserTypingDirect`, `UserJoinedRoom`, `UserLeftRoom`, `UserOnline`, `UserOffline`.
@@ -125,7 +125,6 @@ The hub is at `/chat` and uses `[Authorize]`: the client passes the access token
 
 - Presence is in memory, so a second instance would need a shared tracker and a SignalR backplane. Online status is visible to every signed-in user, not only to people who share a room.
 - An open hub connection is not cut off when its access token expires; the client reconnects with a fresh token when it needs to.
-- The hub token travels in the query string, so it can appear in server or proxy access logs; don't log query strings in production.
 - Rate limits are per client IP. Behind a reverse proxy every client shares the proxy's address until forwarded headers from that proxy are trusted.
 - Message history pages by offset (capped at page 10,000); a message arriving between page loads can shift a page by one.
 - A room whose last member or last admin leaves is kept, with no owner.

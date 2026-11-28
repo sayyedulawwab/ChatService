@@ -14,12 +14,14 @@ using Microsoft.AspNetCore.SignalR;
 namespace ChatService.API.Hubs;
 
 /// <summary>
-/// Real-time chat. Authenticated by the JWT bearer handler (the token arrives as the
-/// <c>access_token</c> query parameter), and the caller's identity always comes from the token.
+/// Real-time chat. Authenticated by the JWT handler from the access token cookie, which the browser
+/// sends on the negotiate request and the WebSocket handshake; the caller's identity always comes from the token.
 /// </summary>
 [Authorize]
 public sealed class ChatHub(PresenceTracker presence, IServiceProvider services) : Hub<IChatClient>
 {
+    public const string Path = "/chat";
+
     private Guid UserId => Context.User!.GetUserId();
 
     private string Username => Context.User!.FindFirstValue(ClaimTypes.Name) ?? "Someone";

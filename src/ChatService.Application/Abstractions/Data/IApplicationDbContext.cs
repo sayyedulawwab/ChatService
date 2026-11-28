@@ -13,10 +13,4 @@ public interface IApplicationDbContext
     DbSet<Room> Rooms { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Runs work that can't commit in one SaveChangesAsync (an ExecuteUpdate alongside tracked changes) in one
-    /// transaction. Joins a transaction that is already open; handlers never begin one themselves.
-    /// </summary>
-    Task<TResult> ExecuteInTransactionAsync<TResult>(Func<CancellationToken, Task<TResult>> operation, CancellationToken cancellationToken);
 }

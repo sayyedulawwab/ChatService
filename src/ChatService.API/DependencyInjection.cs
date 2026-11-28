@@ -1,5 +1,6 @@
 using ChatService.API.Hubs;
 using ChatService.API.Infrastructure;
+using ChatService.Infrastructure.Auth;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.OpenApi;
 
@@ -9,26 +10,29 @@ public static class DependencyInjection
 {
     public const string CorsPolicyName = "ChatClient";
 
+    private const string AccessTokenCookieScheme = "AccessTokenCookie";
+
     public static IServiceCollection AddPresentation(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddOpenApi(options => options.AddSchemaTransformer<NonNullablePropertiesRequiredTransformer>().AddDocumentTransformer((document, _, _) =>
         {
+            // Documents the access token cookie. Swagger UI can't set an HttpOnly cookie itself: call
+            // /api/v1/auth/login from the UI and the browser stores and sends the cookies.
             document.Components ??= new OpenApiComponents();
             document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
-            document.Components.SecuritySchemes["Bearer"] = new OpenApiSecurityScheme
+            document.Components.SecuritySchemes[AccessTokenCookieScheme] = new OpenApiSecurityScheme
             {
-                In = ParameterLocation.Header,
-                Description = "Enter a valid JSON web token here",
-                Name = "Authorization",
-                Type = SecuritySchemeType.Http,
-                BearerFormat = "JWT",
-                Scheme = "Bearer"
+                In = ParameterLocation.Cookie,
+                Description = "Set by POST /api/v1/auth/login as an HttpOnly cookie",
+                Name = AuthCookieNames.AccessToken,
+                Type = SecuritySchemeType.ApiKey
             };
+
             document.Security =
             [
                 new OpenApiSecurityRequirement
                 {
-                    [new OpenApiSecuritySchemeReference("Bearer", document)] = []
+                    [new OpenApiSecuritySchemeReference(AccessTokenCookieScheme, document)] = []
                 }
             ];
 

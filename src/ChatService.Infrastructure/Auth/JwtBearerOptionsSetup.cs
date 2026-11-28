@@ -8,9 +8,6 @@ namespace ChatService.Infrastructure.Auth;
 internal sealed class JwtBearerOptionsSetup(IOptions<JwtOptions> jwtOptions)
     : IConfigureNamedOptions<JwtBearerOptions>
 {
-    // Must match the path the hub is mapped to in Program.cs.
-    public const string HubPath = "/chat";
-
     public void Configure(JwtBearerOptions options)
     {
         // Tokens are validated by JsonWebTokenHandler (the default). The old JwtSecurityTokenHandler
@@ -34,18 +31,22 @@ internal sealed class JwtBearerOptionsSetup(IOptions<JwtOptions> jwtOptions)
             ClockSkew = TimeSpan.FromSeconds(30)
         };
 
-        // Browsers can't set headers on WebSocket or server-sent-event requests, so the SignalR
-        // client sends the token as the access_token query parameter. Accept it only on the hub path.
         options.Events = new JwtBearerEvents
         {
+            // The token is read from the HttpOnly cookie only. Without the cookie the request is anonymous,
+            // even with an Authorization header: the API accepts a token in one place. The SignalR hub's
+            // WebSocket handshake carries the cookie too, so the hub needs nothing extra.
             OnMessageReceived = context =>
             {
-                string accessToken = context.Request.Query["access_token"].ToString();
+                string? token = context.Request.Cookies[AuthCookieNames.AccessToken];
 
-                if (!string.IsNullOrEmpty(accessToken)
-                    && context.HttpContext.Request.Path.StartsWithSegments(HubPath, StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrEmpty(token))
                 {
-                    context.Token = accessToken;
+                    context.NoResult();
+                }
+                else
+                {
+                    context.Token = token;
                 }
 
                 return Task.CompletedTask;

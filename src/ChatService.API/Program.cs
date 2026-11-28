@@ -2,6 +2,7 @@ using Asp.Versioning;
 using ChatService.API;
 using ChatService.API.Extensions;
 using ChatService.API.Hubs;
+using ChatService.API.Middleware;
 using ChatService.Application;
 using ChatService.Infrastructure;
 
@@ -35,19 +36,20 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseExceptionHandler();
-// Responses the framework ends without a body (401 and 403 from authentication, 404 for an unknown route)
-// get a ProblemDetails body too, so clients parse every error the same way.
-app.UseStatusCodePages();
 
-// CORS must run before authentication so preflight requests aren't rejected.
+// CORS must run before the CSRF check and authentication so preflight requests aren't rejected.
 app.UseCors(ChatService.API.DependencyInjection.CorsPolicyName);
+
+// Before authentication: a request that could be forged from another site is rejected before anything runs.
+app.UseMiddleware<CsrfHeaderMiddleware>();
+app.UseMiddleware<HubOriginMiddleware>();
+
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
 
 app.MapControllers();
-// The JWT handler reads the hub's token from the query string on this path only (JwtBearerOptionsSetup.HubPath).
-app.MapHub<ChatHub>("/chat");
+app.MapHub<ChatHub>(ChatHub.Path);
 
 // Anonymous liveness and readiness probe. The default response is the plain text status
 // (Healthy, Unhealthy) with 200 or 503, and nothing else.

@@ -1,32 +1,48 @@
 using ChatService.Application.Users;
-using ChatService.Domain.Users;
-using Microsoft.EntityFrameworkCore;
+using Dapper;
+using Npgsql;
 
 namespace ChatService.Infrastructure.Repositories;
 
-internal sealed class UserQueryRepository(ApplicationDbContext dbContext) : IUserQueryRepository
+internal sealed class UserQueryRepository(NpgsqlDataSource dataSource) : IUserQueryRepository
 {
+    private const string AllUsersSql = """
+        SELECT id AS Id, name AS Name
+        FROM users
+        WHERE id <> @ExcludeUserId
+        ORDER BY name, id
+        LIMIT @Limit
+        """;
+
+    // The term is text to find, not a pattern: \, % and _ are escaped in the parameter.
+    private const string NameMatchSql = """
+        SELECT id AS Id, name AS Name
+        FROM users
+        WHERE id <> @ExcludeUserId AND name ILIKE '%' || @Term || '%' ESCAPE '\'
+        ORDER BY name, id
+        LIMIT @Limit
+        """;
+
     public async Task<IReadOnlyList<UserResponse>> SearchByNameAsync(string? term, Guid excludeUserId, int limit, CancellationToken cancellationToken)
     {
-        IQueryable<User> users = string.IsNullOrEmpty(term)
-            ? dbContext.Users
-            // The name is a value object, so LINQ can't call ILIKE on it; FromSql sends the pattern as a parameter.
-            : dbContext.Users.FromSql($"SELECT * FROM users WHERE name ILIKE {"%" + EscapeLikePattern(term) + "%"} ESCAPE '\\'");
+        // A pooled connection, opened asynchronously; disposing it returns it to the pool.
+        await using NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        var excluded = new UserId(excludeUserId);
+        string sql = string.IsNullOrEmpty(term) ? AllUsersSql : NameMatchSql;
 
-        List<User> matches = await users
-            .AsNoTracking()
-            .Where(user => user.Id != excluded)
-            .OrderBy(user => user.Name)
-            .ThenBy(user => user.Id)
-            .Take(limit)
-            .ToListAsync(cancellationToken);
+        var parameters = new
+        {
+            Term = term is null ? null : EscapeLikePattern(term),
+            ExcludeUserId = excludeUserId,
+            Limit = limit
+        };
 
-        return matches.ConvertAll(user => new UserResponse { Id = user.Id.Value, Name = user.Name.Value });
+        IEnumerable<UserResponse> users = await connection.QueryAsync<UserResponse>(
+            new CommandDefinition(sql, parameters, cancellationToken: cancellationToken));
+
+        return users.AsList();
     }
 
-    // Matches the term as plain text: \, % and _ would otherwise act as LIKE syntax.
     private static string EscapeLikePattern(string value) =>
         value.Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("%", "\\%", StringComparison.Ordinal)

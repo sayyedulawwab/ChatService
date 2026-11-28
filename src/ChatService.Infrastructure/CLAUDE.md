@@ -6,7 +6,7 @@ Implements the Application ports: EF Core + Npgsql for PostgreSQL (snake_case), 
 
 ```
 ApplicationDbContext.cs   DbContext + IApplicationDbContext, exception translation
-Auth/                     AuthService (bcrypt), PasswordHashingOptions, JwtService, JwtOptions(+Setup, +Validator), JwtBearerOptionsSetup
+Auth/                     AuthService (bcrypt), PasswordHashingOptions, JwtService, JwtOptions(+Setup, +Validator), JwtBearerOptionsSetup, AuthCookieNames
 Configurations/           {Entity}Configuration : IEntityTypeConfiguration<{Entity}>
 Data/                     MongoDbContext, MongoDatabaseOptions, ValueObjectSerializer, DataSeeder (Development)
 Health/                   DatabaseHealthCheck, MongoHealthCheck (behind GET /health)
@@ -30,12 +30,12 @@ DependencyInjection.cs    AddInfrastructure(services, configuration)
 
 ## Query repository
 
-`UserQueryRepository.SearchByNameAsync` uses `FromSql` with an interpolated (parameterized) `ILIKE` pattern, escaped with `EscapeLikePattern` and `ESCAPE '\'`, because LINQ can't call `ILIKE` on a value-object column. Add a query repository only for SQL LINQ can't express.
+Hand-written SQL goes through Dapper on the singleton `NpgsqlDataSource`, as EcommerceApp's `ProductQueryRepository` does. `UserQueryRepository.SearchByNameAsync` selects straight into `UserResponse`, with an `ILIKE '%' || @Term || '%' ESCAPE '\'` filter whose term is escaped by `EscapeLikePattern`. The SQL is constant strings (pick one, never interpolate), which also keeps Sonar's S2077 quiet.
 
 ## Auth
 
 - `JwtService` issues HS256 access tokens with `JsonWebTokenHandler`: claims `NameIdentifier` (user id), `Email`, `Name`; lifetime `Jwt:AccessTokenLifetimeMinutes` (15). Refresh tokens are 32 random bytes, Base64Url; stored as SHA-256 hex.
-- `JwtBearerOptionsSetup` validates issuer, audience, lifetime (30 s skew), signing key and algorithm (HS256 only), and on `/chat` only reads the token from the `access_token` query parameter.
+- `JwtBearerOptionsSetup` validates issuer, audience, lifetime (30 s skew), signing key and algorithm (HS256 only), and reads the token only from the `__Host-access_token` cookie (an `Authorization` header is ignored), on REST and the hub alike.
 - `JwtOptionsValidator` (run by `ValidateOnStart`) fails startup without a `Jwt:SecretKey` of at least 32 bytes. The build-time OpenAPI generator (`GetDocument.Insider`) is the one host that skips it.
 - `AuthService`: bcrypt work factor `PasswordHashing:WorkFactor` (12, range 10–16); `VerifyPassword` returns false for a value that isn't a bcrypt hash.
 
