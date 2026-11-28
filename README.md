@@ -1,70 +1,80 @@
 # ChatService
 
-ASP.NET Core 10 backend for a real-time chat application. Users register and log in with JWT authentication, create and join password-protected rooms, and exchange messages over a SignalR hub. Data is split across SQL Server (users and rooms), MongoDB (conversations and messages) and Redis (SignalR connection state and recent room messages). The matching React frontend is the `ChatClient` repo.
+ASP.NET Core 10 backend for a real-time chat application. Users register and log in with JWT authentication, create and join rooms, and exchange messages over a SignalR hub. Data is split across PostgreSQL (users and rooms), MongoDB (conversations and messages) and Redis (SignalR connection state and recent room messages). The matching React frontend is the `ChatClient` repo.
 
 ## Tech stack
 
 - .NET 10, ASP.NET Core Web API, SignalR
-- EF Core 10 with SQL Server
+- EF Core 10 with PostgreSQL (Npgsql, snake_case naming)
 - MongoDB (official .NET driver)
 - Redis (`IDistributedCache`)
 - JWT bearer authentication
 - FluentValidation, Scrutor, Swashbuckle (Swagger)
+- xUnit v3, ArchUnitNET
 
 ## Architecture
 
-Clean Architecture with CQRS (no MediatR), organized as folders inside a single project (`ChatService/ChatService.csproj`, solution `ChatService.slnx`). The layer boundaries are not enforced by separate assemblies.
+Clean Architecture with CQRS (no MediatR), as four projects in `ChatService.slnx`:
 
-| Folder | Role |
+| Project | Role |
 |---|---|
-| `Domain/` | Entities, repository interfaces, `Result`/`Error` types |
-| `Application/` | Command and query handlers, one folder per use case |
-| `Infrastructure/` | EF Core, MongoDB, Redis, JWT, password hashing |
-| `Controllers/`, `Hubs/` | REST controllers and the SignalR hub |
+| `src/ChatService.Domain` | Entities, repository interfaces, `Result`/`Error` types. References nothing. |
+| `src/ChatService.Application` | Command and query handlers, one folder per use case |
+| `src/ChatService.Infrastructure` | EF Core, MongoDB (including the BSON class maps), Redis, JWT, password hashing, migrations |
+| `src/ChatService.API` | REST controllers and the SignalR hub |
 
-Handlers are discovered by an assembly scan and injected directly into controller actions. Logging and validation are applied as decorators.
+Handlers are discovered by an assembly scan and injected directly into controller actions. Logging and validation are applied as Scrutor decorators. Architecture tests check the layer rules that project references can't enforce.
 
 | Store | Entities |
 |---|---|
-| SQL Server | `User`, `Room`, `Member` |
+| PostgreSQL | `User`, `Room`, `Member` |
 | MongoDB | `Conversation`, `Message` |
 | Redis | SignalR connection state, recent messages per room |
 
 ## Prerequisites
 
 - .NET 10 SDK
-- SQL Server (the Development settings use LocalDB), MongoDB and Redis running locally
-- The `dotnet-ef` tool if you want to add migrations
+- Docker, for the local PostgreSQL, MongoDB and Redis
 
 ## Running locally
 
 ```bash
-dotnet build ChatService.slnx
-dotnet run --project ChatService                        # http://localhost:5223, Swagger at /swagger
-dotnet run --project ChatService --launch-profile https # https://localhost:7000
+cp .env.example .env
+docker compose up -d                                        # PostgreSQL :5433, MongoDB :27017, Redis :6380
+dotnet run --project src/ChatService.API                    # http://localhost:5223, Swagger at /swagger
+dotnet run --project src/ChatService.API --launch-profile https # https://localhost:7000
 ```
 
 In the Development environment, pending EF Core migrations are applied automatically at startup. MongoDB has no migrations; indexes are created when the context is constructed.
 
-Migrations (SQL Server only):
+Migrations (PostgreSQL only; `dotnet tool restore` installs the pinned `dotnet-ef`):
 
 ```bash
-dotnet ef migrations add <Name> --project ChatService
-dotnet ef database update --project ChatService
+dotnet tool restore
+dotnet ef migrations add <Name> --project src/ChatService.Infrastructure --startup-project src/ChatService.API
 ```
+
+## Tests
+
+```bash
+dotnet test --project tests/ChatService.Domain.UnitTests
+dotnet test --project tests/ChatService.ArchitectureTests
+```
+
+The build treats every warning as an error (`AnalysisMode=All`, SonarAnalyzer, code style enforced from `.editorconfig`). CI runs the build and both test projects on every pull request.
 
 ## Configuration
 
-`appsettings.json` holds only environment-agnostic settings. Connection strings and the `Jwt` section live in `appsettings.Development.json`, which points at local services:
+`appsettings.json` holds only environment-agnostic settings. Connection strings and the `Jwt` section live in `appsettings.Development.json`, which points at the compose services:
 
 | Setting | Development default |
 |---|---|
-| `ConnectionStrings:SQLServer` | LocalDB, database `ChatDB` |
-| `ConnectionStrings:Redis` | `localhost:6379` |
+| `ConnectionStrings:Database` | PostgreSQL on `localhost:5433`, database `chat` |
+| `ConnectionStrings:Redis` | `localhost:6380` |
 | `MongoDatabaseOptions:ConnectionString` / `DatabaseName` | `mongodb://localhost:27017` / `ChatDB` |
 | `Jwt:Issuer`, `Jwt:Audience`, `Jwt:SecretKey` | See the file |
 
-In any other environment supply these as environment variables using the `Section__Key` form, for example `ConnectionStrings__SQLServer`, `ConnectionStrings__Redis`, `MongoDatabaseOptions__ConnectionString` and `Jwt__SecretKey`.
+In any other environment supply these as environment variables using the `Section__Key` form, for example `ConnectionStrings__Database`, `ConnectionStrings__Redis`, `MongoDatabaseOptions__ConnectionString` and `Jwt__SecretKey`.
 
 ## API overview
 
@@ -92,6 +102,5 @@ The hub is at `/chat`. The client passes the JWT as the `access_token` query-str
 ## Known limitations
 
 - CORS allows only `http://localhost:5173` (the ChatClient dev server).
-- The hub validates token lifetime, but the REST JWT bearer setup has `ValidateLifetime = false`.
 - No FluentValidation validators are defined yet, so the validation decorator has nothing to run.
-- There is no test project.
+- No integration tests yet.

@@ -1,3 +1,18 @@
 <Solution>
-  <Project Path="ChatService/ChatService.csproj" />
+  <Folder Name="/src/">
+    <Project Path="src/ChatService.API/ChatService.API.csproj" />
+    <Project Path="src/ChatService.Application/ChatService.Application.csproj" />
+    <Project Path="src/ChatService.Domain/ChatService.Domain.csproj" />
+    <Project Path="src/ChatService.Infrastructure/ChatService.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ChatService.ArchitectureTests/ChatService.ArchitectureTests.csproj" />
+    <Project Path="tests/ChatService.Domain.UnitTests/ChatService.Domain.UnitTests.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+  </Folder>
 </Solution>
